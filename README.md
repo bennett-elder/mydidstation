@@ -127,10 +127,12 @@ VoIP.ms. The app bar reads "not the real API" while an override is active.
 
 ## Releases
 
-Every push builds a signed APK and publishes it as a prerelease.
+A push to `main` that changes `android/version.properties` builds, tests, and
+publishes a release marked Latest. A push without a bump builds and tests only,
+and a version is never published twice.
 
-- **Obtainium:** add this repository as an app source and allow prereleases. It
-  offers each new build, which is how the app gets onto a phone.
+- **Obtainium:** add this repository as an app source. Updates are full releases,
+  so prereleases matter only for a branch you built by hand.
 - **By hand:** download the APK from the latest release.
 
 The version lives in `android/version.properties`, which is committed. Nothing
@@ -140,9 +142,8 @@ computes a version during a build, so a commit always produces the same numbers:
 clock and refuses to run under CI, so the file only ever changes when a person
 commits it.
 
-Bump it and commit **before** pushing. The release tag comes from the version, so
-a push without a bump reuses the existing tag, and that tag stays pinned to the
-commit that created it.
+Bump and commit **before** pushing; that is what makes it a release. A `v*` tag
+naming the version is accepted, and must agree with the file.
 
 APKs are signed with a key kept in repository secrets. With no secrets the build
 is debug-signed and its filename ends in `-debugsigned`. A debug-signed install
