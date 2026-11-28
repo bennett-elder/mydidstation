@@ -10,6 +10,7 @@ import okhttp3.Request
 import android.util.Base64
 import org.json.JSONObject
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -120,6 +121,13 @@ class VoipMs(private val settings: ApiSettings) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        // A whole call, not each read: without it a response that trickles can spend 30 seconds
+        // per read and still be nowhere, and the poll that waits for it has no bound at all.
+        .callTimeout(90, TimeUnit.SECONDS)
+        // HTTP/2 stays. Measured 2026-11-28 against this endpoint: first byte 0.7 s on HTTP/2
+        // and 10.1 s on HTTP/1.1, so forcing the older protocol made every poll ten seconds
+        // slower. The stall that started this was a stalled stream, and the answer to that is
+        // the one retry in `call`, not a protocol change.
         .build()
 
     /**
@@ -157,11 +165,18 @@ class VoipMs(private val settings: ApiSettings) {
     private suspend fun call(client: OkHttpClient, vararg params: Pair<String, String>): JSONObject =
         withContext(Dispatchers.IO) {
             var last: HttpFailure? = null
+            var timedOut = false
             for (attempt in 0 until READ_HTTP_ATTEMPTS) {
                 try {
                     return@withContext once(client, *params)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: SocketTimeoutException) {
+                    // A stalled read gets one more ask: the retry opens a new connection, and a
+                    // read has no side effect. Only one, because three would turn a dead
+                    // endpoint into ninety seconds of a spinner.
+                    if (timedOut) throw e
+                    timedOut = true
                 } catch (e: HttpFailure) {
                     if (!worthAnotherAttempt(e.code)) throw e
                     last = e
