@@ -41,6 +41,38 @@ interface WritableApiSettings : ApiSettings {
  * why constructing this class cannot fail: no key is created until a credential is
  * actually read or written.
  */
+/**
+ * How often the app polls in the background.
+ *
+ * Two shapes rather than one number with a floor, because the mechanisms differ: WorkManager's
+ * periodic floor is 15 minutes and belongs to WorkManager, while an alarm's floor is Android's
+ * Doze limit, about 9 minutes. The cheap path stays the default and the backstop.
+ */
+sealed interface BackgroundCadence {
+
+    data class Minutes(val minutes: Int) : BackgroundCadence
+
+    /** As often as Android allows: an exact alarm, about every 9 minutes in Doze. */
+    data object AsOftenAsAllowed : BackgroundCadence
+
+    fun encode(): String = when (this) {
+        is Minutes -> minutes.toString()
+        AsOftenAsAllowed -> AS_OFTEN
+    }
+
+    companion object {
+        /** WorkManager's floor for periodic work. */
+        const val MINUTES_FLOOR = 15
+
+        private const val AS_OFTEN = "as-often-as-allowed"
+
+        fun decode(text: String): BackgroundCadence = when (text) {
+            AS_OFTEN -> AsOftenAsAllowed
+            else -> Minutes((text.toIntOrNull() ?: MINUTES_FLOOR).coerceAtLeast(MINUTES_FLOOR))
+        }
+    }
+}
+
 class Settings(
     private val context: Context,
     private val box: SecretBox = KeystoreBox(),
@@ -137,11 +169,33 @@ class Settings(
         prefs.edit().putInt(KEY_FOREGROUND_SECONDS, seconds).apply()
     }
 
-    /** Minutes between background polls. WorkManager refuses anything under 15. */
-    fun backgroundMinutes(): Int = prefs.getInt(KEY_BACKGROUND_MINUTES, DEFAULT_BACKGROUND_MINUTES)
+    /** How often the app polls in the background. WorkManager refuses anything under 15. */
+    fun backgroundCadence(): BackgroundCadence {
+        val stored = prefs.getString(KEY_BACKGROUND_CADENCE, null)
+        if (stored != null) return BackgroundCadence.decode(stored)
+        // Installs from before the cadence existed stored a number. Read it once and write the
+        // new form, so a phone that chose 30 stays on 30 instead of falling back to the default.
+        val minutes = prefs.getInt(KEY_BACKGROUND_MINUTES, DEFAULT_BACKGROUND_MINUTES)
+            .coerceAtLeast(BackgroundCadence.MINUTES_FLOOR)
+        val migrated = BackgroundCadence.Minutes(minutes)
+        prefs.edit().putString(KEY_BACKGROUND_CADENCE, migrated.encode()).apply()
+        return migrated
+    }
 
-    fun setBackgroundMinutes(minutes: Int) {
-        prefs.edit().putInt(KEY_BACKGROUND_MINUTES, minutes.coerceAtLeast(15)).apply()
+    fun setBackgroundCadence(cadence: BackgroundCadence) {
+        val stored = when (cadence) {
+            is BackgroundCadence.Minutes ->
+                BackgroundCadence.Minutes(maxOf(BackgroundCadence.MINUTES_FLOOR, cadence.minutes))
+            BackgroundCadence.AsOftenAsAllowed -> cadence
+        }
+        prefs.edit().putString(KEY_BACKGROUND_CADENCE, stored.encode()).apply()
+    }
+
+    /** When the punctual poll is next due, or 0 when no alarm is armed. */
+    fun nextPollAt(): Long = prefs.getLong(KEY_NEXT_POLL_AT, 0L)
+
+    fun setNextPollAt(at: Long) {
+        prefs.edit().putLong(KEY_NEXT_POLL_AT, at).apply()
     }
 
     /** Whether a poll that finds new messages is allowed to notify. */
@@ -175,6 +229,8 @@ class Settings(
         private const val KEY_ENDPOINT = "api_endpoint"
         private const val KEY_FOREGROUND_SECONDS = "foreground_seconds"
         private const val KEY_BACKGROUND_MINUTES = "background_minutes"
+        private const val KEY_BACKGROUND_CADENCE = "background_cadence"
+        private const val KEY_NEXT_POLL_AT = "next_poll_at"
         private const val KEY_NOTIFY = "notify_incoming"
         private const val KEY_NOTIFY_ASKED = "notify_permission_asked"
 

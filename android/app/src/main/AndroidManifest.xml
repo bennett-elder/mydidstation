@@ -71,6 +71,11 @@
             android:name=".RefreshReceiver"
             android:exported="false" />
 
+        <!-- Fired by the punctual poll's alarm; enqueues one background poll. -->
+        <receiver
+            android:name=".PollReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".WakeReceiver"
             android:exported="false">

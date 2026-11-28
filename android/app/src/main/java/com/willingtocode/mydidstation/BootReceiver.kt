@@ -33,5 +33,8 @@ internal class BootReceiver : BroadcastReceiver() {
             context,
             Intent(context, VoiceService::class.java),
         )
+        // The poll's own clock, if it is the alarm one, does not survive a restart either, and
+        // the stored time cannot say so: it is re-armed unconditionally.
+        SyncWorker.schedule(context, rearm = true)
     }
 }

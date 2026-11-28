@@ -1,9 +1,12 @@
 package com.willingtocode.mydidstation
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
 /** What one tap of the load-more control would fetch. */
@@ -33,8 +36,9 @@ internal const val MAX_BODY_BACKFILL = 8
  * Polling engine. One request per DID per window, a fixed overlap to catch late
  * arrivals, and dedupe delegated to the schema (DECISIONS.md D8).
  *
- * Nothing is fetched for a number until it is opened. Opening it fills the last
- * INITIAL_WINDOW_SECONDS, and [lookBack] reaches further only when asked.
+ * Nothing is fetched for a number until it is opened. Opening it fills the last day, so a
+ * blank install shows something at once; [backfillAll] walks thirty days at a time behind
+ * that on every background poll, and [lookBack] does the same step when somebody asks for it.
  */
 class Sync(
     private val store: Store,
@@ -44,7 +48,9 @@ class Sync(
 
     /** Records every number the account reports, returning how many are usable. */
     suspend fun discoverDids(): Int = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
         val found = api.discoverDids()
+        Log.i(TAG, "discover took ${System.currentTimeMillis() - started} ms")
         found.forEach {
             store.putDid(it.did, hidden = !it.smsEnabled, mailbox = it.mailbox)
         }
@@ -199,30 +205,48 @@ class Sync(
     }
 
     /** Returns the number of messages that were new to us. */
-    suspend fun refreshDid(did: String): Int = withContext(Dispatchers.IO) {
+    suspend fun refreshDid(did: String, verify: Boolean = true): Int = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000
         val cursor = store.windowEnd(did)
-        val added = if (cursor == 0L) firstSync(did, now) else poll(did, cursor, now)
+        val added = if (cursor == 0L) firstSync(did, now, verify) else poll(did, cursor, now, verify)
         store.setWindowEnd(did, now)
         added
+    }
+
+    /**
+     * [refreshDid], with a failure logged and turned into zero instead of thrown.
+     *
+     * For the places where one number must not stop the others, or where the screen has nothing
+     * useful to say. Those places used to drop the exception outright, which is how a number
+     * whose sync failed looked like "refreshes are slow": its cursors stayed at zero, so every
+     * refresh repeated the whole first window, and neither logcat nor the screen said why.
+     */
+    suspend fun refreshDidOrLog(did: String, verify: Boolean = true): Int = try {
+        refreshDid(did, verify)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (fault: Exception) {
+        Log.w(TAG, "refresh of $did failed", fault)
+        0
     }
 
     /**
      * First look at a number, triggered by opening it. One window, stored read
      * because it predates the app and should not arrive as a badge.
      */
-    private suspend fun firstSync(did: String, now: Long): Int {
+    private suspend fun firstSync(did: String, now: Long, verify: Boolean): Int {
         val window = Windows.first(now)
-        val added = ingest(did, fetchWindow(did, window.from, window.to), unread = false)
+        val added = ingest(did, fetchWindow(did, window.from, window.to), false, verify = verify)
         store.setHistoryStart(did, window.from)
         return added
     }
 
     /** Steady state: one window that starts just before the last one ended. */
-    private suspend fun poll(did: String, cursor: Long, now: Long): Int {
+    private suspend fun poll(did: String, cursor: Long, now: Long, verify: Boolean): Int {
         val window = Windows.steady(now, cursor)
         val fresh = mutableListOf<RemoteMsg>()
-        val added = ingest(did, fetchWindow(did, window.from, window.to), unread = true, fresh = fresh)
+        val added =
+            ingest(did, fetchWindow(did, window.from, window.to), true, fresh, verify = verify)
         notifyNew(did, fresh)
         return added
     }
@@ -241,6 +265,28 @@ class Sync(
         }
     }
 
+    /** True while a backfill step is running, so the screen can say one thing at a time. */
+    private val _backfilling = MutableStateFlow(false)
+    val backfilling: StateFlow<Boolean> = _backfilling
+
+    /** True for a whole pass, refresh or backfill, so the strip can spin while it waits. */
+    private val _working = MutableStateFlow(false)
+    val working: StateFlow<Boolean> = _working
+
+    /**
+     * How far back the automatic fill has reached, or null once it is at the floor.
+     *
+     * Read by the status strip, so "backfilling" is a fact from the store rather than a guess
+     * about work that might be running.
+     */
+    suspend fun backfillOldestMillis(): Long? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis() / 1000
+        val floor = now - Windows.LOOKBACK_FLOOR_SECONDS
+        val covered = store.enabledDids().map { coveredFrom(it, now) }
+        if (covered.isEmpty() || covered.all { it <= floor }) return@withContext null
+        covered.min() * 1000L
+    }
+
     /** What the next tap of load-more would pull, so the label can say how much. */
     suspend fun lookBackPlan(did: String): LookBack = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000
@@ -248,10 +294,10 @@ class Sync(
     }
 
     /** Pulls exactly the window [lookBackPlan] described. Returns new rows. */
-    suspend fun lookBack(did: String): Int = withContext(Dispatchers.IO) {
+    suspend fun lookBack(did: String, verify: Boolean = true): Int = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000
         val window = Windows.lookBackSpan(now, coveredFrom(did, now)) ?: return@withContext 0
-        val added = ingest(did, fetchWindow(did, window.from, window.to), unread = false)
+        val added = ingest(did, fetchWindow(did, window.from, window.to), false, verify = verify)
         store.setHistoryStart(did, window.from)
         added
     }
@@ -273,6 +319,7 @@ class Sync(
         messages: List<RemoteMsg>,
         unread: Boolean,
         fresh: MutableList<RemoteMsg>? = null,
+        verify: Boolean = true,
     ): Int {
         var added = 0
         for (message in messages) {
@@ -292,7 +339,10 @@ class Sync(
                 if (message.incoming) fresh?.add(message)
             }
         }
-        verifyBodies(did)
+        // The body sweep is one request per message, so it belongs to the background poll, not
+        // to the pull that is waiting behind it. Measured 2026-11-28: 216 unchecked messages
+        // made an interactive refresh look like a hang.
+        if (verify) verifyBodies(did)
         return added
     }
 
@@ -344,29 +394,72 @@ class Sync(
             fetchWindow(did, right.from, right.to, depth + 1)
     }
 
-    suspend fun refreshAll(): Int = withContext(Dispatchers.IO) {
+    suspend fun refreshAll(verify: Boolean = true): Int = withContext(Dispatchers.IO) {
+        _working.value = true
+        try {
+            refreshAllOrThrow(verify)
+        } finally {
+            _working.value = false
+        }
+    }
+
+    private suspend fun refreshAllOrThrow(verify: Boolean): Int {
+        val started = System.currentTimeMillis()
+        // Discovery belongs here, once, before the numbers are walked: a number added or removed
+        // in the portal has to be in the list this pass uses. `refreshMailboxes` used to repeat
+        // it a few lines later, which cost a request per pass for nothing.
+        discoverDids()
         var added = 0
         for (did in store.enabledDids()) {
-            try {
-                added += refreshDid(did)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // One bad DID must not abort the rest; the window is unchanged,
-                // so the next poll retries it.
-            }
+            val one = System.currentTimeMillis()
+            added += refreshDidOrLog(did, verify)
+            Log.i(TAG, "$did took ${System.currentTimeMillis() - one} ms")
         }
+        val mailboxes = System.currentTimeMillis()
         // Voicemail polls on the same cadence and in the same pass as texts. The count
         // comes from the mailbox list, which is one request for the whole account, so this
         // does not fetch recordings or even a message list in the background.
         try {
-            refreshMailboxes()
+            refreshMailboxes(discover = false)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (fault: Exception) {
             // Same reasoning as above: a failed voicemail poll must not cost the text poll.
+            Log.w(TAG, "refresh of the mailboxes failed", fault)
         }
-        added
+        Log.i(
+            TAG,
+            "pass took ${System.currentTimeMillis() - started} ms " +
+                "(mailboxes ${System.currentTimeMillis() - mailboxes} ms)",
+        )
+        return added
+    }
+
+    /**
+     * One thirty-day step behind each number, for the fill that happens on its own.
+     *
+     * Called from the background poll rather than from a pull: this is the work that makes the
+     * history grow over time, and one step per number per pass keeps a pass short. The load-more
+     * control runs the same step when somebody wants it sooner.
+     */
+    suspend fun backfillAll(): Int = withContext(Dispatchers.IO) {
+        _backfilling.value = true
+        try {
+            var added = 0
+            for (did in store.enabledDids()) {
+                added += try {
+                    lookBack(did, verify = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (fault: Exception) {
+                    Log.w(TAG, "backfill of $did failed", fault)
+                    0
+                }
+            }
+            added
+        } finally {
+            _backfilling.value = false
+        }
     }
 
     /**
@@ -445,5 +538,8 @@ class Sync(
     private companion object {
         const val PAGE_LIMIT = 100
         const val MAX_SPLIT_DEPTH = 3
+
+        /** Logcat tag for the poll; the voice engine logs under its own. */
+        const val TAG = "Sync"
     }
 }

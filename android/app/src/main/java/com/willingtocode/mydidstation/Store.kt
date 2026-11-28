@@ -614,6 +614,34 @@ class Store(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         out
     }
 
+    /** How many messages are stored, for the reset row to say what it will delete. */
+    fun messageCount(): Int = synchronized(lock) {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM message", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+    }
+
+    /**
+     * Empties the message store and forgets how far each number was filled.
+     *
+     * Credentials, chosen numbers and every other setting live elsewhere and are untouched, so
+     * this is the reset that does not cost a login. The next open does a fresh first window and
+     * the fill starts again from there.
+     */
+    fun clearMessages() = synchronized(lock) {
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.delete("message", null, null)
+            writableDatabase.delete("conversation", null, null)
+            writableDatabase.execSQL(
+                "UPDATE did SET window_end = 0, history_start = 0, last_remote_id = NULL",
+            )
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
     fun windowEnd(did: String): Long = synchronized(lock) {
         readableDatabase.rawQuery("SELECT window_end FROM did WHERE did = ?", arrayOf(did)).use {
             if (it.moveToFirst()) it.getLong(0) else 0L
