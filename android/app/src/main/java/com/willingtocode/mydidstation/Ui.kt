@@ -1351,10 +1351,10 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
                     val started = System.currentTimeMillis()
                     android.util.Log.i("Sync", "pull started")
                     try {
-                        // Discovery runs here too, so a number the account stops
-                        // supporting disappears on a pull rather than needing the
-                        // credentials saved again.
-                        if (configured) container.sync.discoverDids()
+                        // No discovery call here. refreshAll re-reads the numbers before it
+                        // walks them, so asking first spent a second getDIDsInfo on every
+                        // pull. At the API's own pace that was the longest wait of the
+                        // whole gesture, and it found nothing the pass would not find.
                         val added = container.sync.refreshAll(verify = false)
                         reload()
                         // A pull is a poll, so the automatic one moves nine minutes out from
