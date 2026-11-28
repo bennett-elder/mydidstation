@@ -234,9 +234,29 @@ class SettingsTest {
     @Test
     fun `background polling defaults to fifteen minutes and never goes below`() {
         val s = settings()
-        assertEquals(15, s.backgroundMinutes())
-        s.setBackgroundMinutes(5)
-        assertEquals(15, s.backgroundMinutes())
+        assertEquals(BackgroundCadence.Minutes(15), s.backgroundCadence())
+        s.setBackgroundCadence(BackgroundCadence.Minutes(5))
+        assertEquals(BackgroundCadence.Minutes(15), s.backgroundCadence())
+    }
+
+    @Test
+    fun `a stored number becomes a cadence without changing the choice`() {
+        // What an install from before the cadence existed left behind.
+        context.getSharedPreferences(Settings.PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("background_minutes", 30)
+            .commit()
+        assertEquals(BackgroundCadence.Minutes(30), settings().backgroundCadence())
+        // And it is written in the new form, so the int is read once rather than forever.
+        val stored = context.getSharedPreferences(Settings.PREFS, Context.MODE_PRIVATE)
+            .getString("background_cadence", null)
+        assertEquals("30", stored)
+    }
+
+    @Test
+    fun `the punctual cadence round-trips`() {
+        val s = settings()
+        s.setBackgroundCadence(BackgroundCadence.AsOftenAsAllowed)
+        assertEquals(BackgroundCadence.AsOftenAsAllowed, s.backgroundCadence())
     }
 
     @Test

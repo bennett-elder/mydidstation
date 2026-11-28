@@ -33,6 +33,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -74,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,6 +115,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -147,21 +150,48 @@ internal fun countdownText(nextAt: Long?, now: Long): String? {
 
 private fun durationText(millis: Long): String = String.format(Locale.US, "%.1f s", millis / 1000.0)
 
+/** "12 Nov", for how far back the stored history actually reaches. */
+private fun dayText(millis: Long): String =
+    java.text.SimpleDateFormat("d MMM", Locale.US).format(java.util.Date(millis))
+
 /**
  * The status strip, kept at the top of a list so it stays visible however many
  * rows there are. It owns its one-second tick, so only this line recomposes.
  */
 @Composable
-private fun SyncStatus(container: Container, summary: String?) {
+private fun SyncStatus(
+    container: Container,
+    summary: String?,
+    revision: Long = 0,
+    // True while this screen's own pull is running. A pull draws its own indicator, so the
+    // corner one stands down: two spinners for one pass said the same thing twice.
+    pull: Boolean = false,
+) {
     val context = LocalContext.current
     var nextAt by remember { mutableStateOf<Long?>(null) }
+    var oldest by remember { mutableStateOf<Long?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var lastProbe by remember { mutableStateOf(0L) }
+    var lastOldestProbe by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(Unit) {
+    // Keyed on the revision, and probing once before the loop: a pull that re-arms the alarm
+    // used to leave the old countdown on screen until the old time ran out.
+    LaunchedEffect(revision) {
+        nextAt = withContext(Dispatchers.IO) {
+            SyncWorker.nextRunMillis(context, container.settings.lastPollAt())
+        }
+        oldest = withContext(Dispatchers.IO) { container.sync.backfillOldestMillis() }
+        lastProbe = System.currentTimeMillis()
+        lastOldestProbe = lastProbe
         while (true) {
             val tick = System.currentTimeMillis()
             now = tick
+            // The fill moves every poll, so how far back the store reaches is re-read on a
+            // slower clock than the countdown.
+            if (tick - lastOldestProbe > 30_000) {
+                lastOldestProbe = tick
+                oldest = withContext(Dispatchers.IO) { container.sync.backfillOldestMillis() }
+            }
             val current = nextAt
             val stale = current == null || tick >= current
             // Ask again once the countdown runs out, but no more than every few
@@ -177,18 +207,33 @@ private fun SyncStatus(container: Container, summary: String?) {
     }
 
     val countdown = countdownText(nextAt, now)
+    // One thing at a time. While a step is running the strip says what it is doing; between
+    // steps it says when the next one is. Both at once read as a contradiction: "next in" is
+    // about the clock and "backfilling from" is about how far the store reaches.
+    val backfilling by container.sync.backfilling.collectAsState()
+    val working by container.sync.working.collectAsState()
+    // The spinner and the sentence have to come from the same fact. A backfill is a running
+    // step, so it gets the spinner too: the strip used to name the work and show nothing
+    // moving, which reads as a stalled line rather than as progress.
+    val busy = working || backfilling
     val text = when {
-        summary != null && countdown != null -> "$summary  ·  next in $countdown"
-        summary != null -> summary
-        countdown != null -> "next refresh in $countdown"
-        else -> null
+        backfilling -> oldest?.let { "backfilling from " + dayText(it) } ?: "backfilling…"
+        working -> "checking for new messages…"
+        else -> listOfNotNull(summary, countdown?.let { "next in $it" })
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("  ·  ")
     }
     if (text != null) {
-        Text(
-            text,
-            style = MaterialTheme.typography.bodySmall,
+        Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (busy && !pull) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(text, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -1027,6 +1072,8 @@ private fun StorageSection(container: Container) {
     val scope = rememberCoroutineScope()
     var voicemail by remember { mutableStateOf(0L to 0) }
     var attachments by remember { mutableStateOf(0L to 0) }
+    var messages by remember { mutableStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
@@ -1036,8 +1083,10 @@ private fun StorageSection(container: Container) {
             val media = withContext(Dispatchers.IO) {
                 container.media.sizeBytes() to container.media.count()
             }
+            val stored = withContext(Dispatchers.IO) { container.store.messageCount() }
             voicemail = vm
             attachments = media
+            messages = stored
         }
     }
 
@@ -1106,6 +1155,46 @@ private fun StorageSection(container: Container) {
             ) {
                 Text("Clear")
             }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Messages", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (messages == 0) "nothing stored" else "$messages stored",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = { confirmClear = true }, enabled = messages > 0) {
+                Text("Clear")
+            }
+        }
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("Clear stored messages?") },
+                text = {
+                    Text(
+                        "Every stored message and each number's history position is deleted. " +
+                            "The account, the chosen numbers and every setting stay, and the " +
+                            "next poll starts a fresh first window.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmClear = false
+                            scope.launch {
+                                withContext(Dispatchers.IO) { container.store.clearMessages() }
+                                reload()
+                            }
+                        },
+                    ) { Text("Clear") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+                },
+            )
         }
     }
 }
@@ -1207,6 +1296,8 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
     val now = System.currentTimeMillis() / 1000
     var rows by remember { mutableStateOf<List<DidRow>>(emptyList()) }
     var refreshing by remember { mutableStateOf(false) }
+    // Bumped when a pull re-arms the background clock, so the countdown re-reads it.
+    var scheduleRevision by remember { mutableStateOf(0L) }
     var status by remember { mutableStateOf<String?>(null) }
     // Read once, off the main thread. Null until it arrives, which is why every use below is
     // written to tolerate it.
@@ -1258,25 +1349,41 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
                 scope.launch {
                     refreshing = true
                     val started = System.currentTimeMillis()
+                    android.util.Log.i("Sync", "pull started")
                     try {
                         // Discovery runs here too, so a number the account stops
                         // supporting disappears on a pull rather than needing the
                         // credentials saved again.
                         if (configured) container.sync.discoverDids()
-                        val added = container.sync.refreshAll()
+                        val added = container.sync.refreshAll(verify = false)
                         reload()
+                        // A pull is a poll, so the automatic one moves nine minutes out from
+                        // here instead of firing on the clock that was already running.
+                        if (container.settings.backgroundCadence() ==
+                            BackgroundCadence.AsOftenAsAllowed
+                        ) {
+                            PollAlarm.arm(context)
+                            scheduleRevision++
+                        }
                         status = "Refreshed ${plural(rows.size, "number")}, $added new in " +
                             durationText(System.currentTimeMillis() - started)
                     } catch (e: Exception) {
                         status = e.message ?: "refresh failed"
+                    } finally {
+                        // A pull abandoned by leaving the screen used to leave the indicator
+                        // spinning with no work behind it.
+                        refreshing = false
+                        android.util.Log.i(
+                            "Sync",
+                            "pull finished in ${System.currentTimeMillis() - started} ms",
+                        )
                     }
-                    refreshing = false
                 }
             },
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize()) {
-                item { SyncStatus(container, status) }
+                item { SyncStatus(container, status, scheduleRevision, pull = refreshing) }
                 if (!configured) {
                     item {
                         Text(
@@ -1366,8 +1473,11 @@ fun ConversationsScreen(
         withContext(Dispatchers.IO) { container.store.markOpened(did) }
         if (firstTime) {
             refreshing = true
-            runCatching { container.sync.refreshDid(did) }
-            refreshing = false
+            try {
+                container.sync.refreshDidOrLog(did, verify = false)
+            } finally {
+                refreshing = false
+            }
         }
         reload()
         refreshOlder()
@@ -1384,7 +1494,7 @@ fun ConversationsScreen(
             if (seconds <= 0) break
             delay(seconds * 1000L)
             val started = System.currentTimeMillis()
-            val added = runCatching { container.sync.refreshDid(did) }.getOrDefault(0)
+            val added = container.sync.refreshDidOrLog(did, verify = false)
             reload()
             refreshOlder()
             if (added > 0) {
@@ -1414,20 +1524,21 @@ fun ConversationsScreen(
                     refreshing = true
                     val started = System.currentTimeMillis()
                     try {
-                        val added = container.sync.refreshDid(did)
+                        val added = container.sync.refreshDid(did, verify = false)
                         reload()
                         status = "Refreshed, $added new in " +
                             durationText(System.currentTimeMillis() - started)
                     } catch (e: Exception) {
                         status = e.message ?: "refresh failed"
+                    } finally {
+                        refreshing = false
                     }
-                    refreshing = false
                 }
             },
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize()) {
-                item { SyncStatus(container, status) }
+                item { SyncStatus(container, status, pull = refreshing) }
                 item {
                     // The number these conversations belong to, now the bar names the app.
                     Text(
@@ -1502,7 +1613,7 @@ fun ConversationsScreen(
                                 scope.launch {
                                     loadingOlder = true
                                     status = try {
-                                        "${container.sync.lookBack(did)} older"
+                                        "${container.sync.lookBack(did, verify = false)} older"
                                     } catch (e: Exception) {
                                         e.message ?: "could not load older"
                                     }
@@ -1615,12 +1726,13 @@ fun MessagesScreen(
                 // with it, or the pane argues with the messages under it.
                 error = null
                 try {
-                    container.sync.refreshDid(did)
+                    container.sync.refreshDid(did, verify = false)
                 } catch (e: Exception) {
                     error = e.message
+                } finally {
+                    refreshing = false
+                    reload()
                 }
-                reload()
-                refreshing = false
             }
         }
     }
@@ -1650,7 +1762,7 @@ fun MessagesScreen(
             val seconds = withContext(Dispatchers.IO) { container.settings.foregroundSeconds() }
             if (seconds <= 0) break
             delay(seconds * 1000L)
-            runCatching { container.sync.refreshDid(did) }
+            container.sync.refreshDidOrLog(did, verify = false)
             reload()
         }
     }
@@ -2186,7 +2298,8 @@ fun SettingsScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
     var foreground by remember { mutableStateOf(0) }
-    var background by remember { mutableStateOf(0) }
+    var background by remember { mutableStateOf(BackgroundCadence.MINUTES_FLOOR) }
+    var asOftenAsAllowed by remember { mutableStateOf(false) }
     var endpoint by remember { mutableStateOf("") }
     // What the app is actually pointed at. It only changes when an edit is finished, so
     // a poll cannot fire at a half-typed URL.
@@ -2200,14 +2313,15 @@ fun SettingsScreen(
             listOf(
                 settings.email(),
                 settings.foregroundSeconds().toString(),
-                settings.backgroundMinutes().toString(),
+                settings.backgroundCadence().encode(),
                 settings.endpoint(),
                 settings.notificationsEnabled().toString(),
             )
         }
         email = snapshot[0]
         foreground = snapshot[1].toInt()
-        background = snapshot[2].toInt()
+        asOftenAsAllowed = snapshot[2] == BackgroundCadence.AsOftenAsAllowed.encode()
+        background = snapshot[2].toIntOrNull() ?: BackgroundCadence.MINUTES_FLOOR
         endpoint = snapshot[3]
         activeEndpoint = snapshot[3]
         notifyOn = snapshot[4].toBoolean()
@@ -2423,14 +2537,72 @@ fun SettingsScreen(
             ChoiceRow(
                 label = "In the background",
                 options = listOf("15 min" to 15, "30 min" to 30, "60 min" to 60),
-                selected = background,
+                selected = if (asOftenAsAllowed) -1 else background,
                 onPick = {
+                    asOftenAsAllowed = false
                     background = it
-                    container.settings.setBackgroundMinutes(it)
+                    container.settings.setBackgroundCadence(BackgroundCadence.Minutes(it))
                     // Re-arm so the new interval applies now, not after the old one.
                     SyncWorker.schedule(context, rearm = true)
                 },
             )
+            // The alarm cadence is disabled, not merely warned about, until the grant exists.
+            // The 9-minute figure belongs to setExactAndAllowWhileIdle; the inexact fallback
+            // can be 15 minutes or more in Doze, so an ungranted alarm poll would be no faster
+            // than the one above while looking like it was.
+            var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
+            LifecycleResumeEffect(Unit) {
+                val now = ExactAlarms.allowed(context)
+                if (now != exactAlarms) {
+                    exactAlarms = now
+                    // Taking the grant away deletes the pending exact alarm, and giving it back
+                    // does not restore it, so the punctual clock has to be set again either way.
+                    if (asOftenAsAllowed) SyncWorker.schedule(context, rearm = true)
+                }
+                onPauseOrDispose { }
+            }
+            TextButton(
+                enabled = exactAlarms,
+                onClick = {
+                    asOftenAsAllowed = true
+                    container.settings.setBackgroundCadence(BackgroundCadence.AsOftenAsAllowed)
+                    SyncWorker.schedule(context, rearm = true)
+                },
+            ) {
+                Text(
+                    // The number first: it is the thing being chosen, and the old wording only
+                    // said 9 in the line underneath, which read as an option that was missing.
+                    "9 min, as often as Android allows",
+                    fontWeight = if (asOftenAsAllowed) FontWeight.Bold else FontWeight.Normal,
+                    color = if (asOftenAsAllowed) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Text(
+                when {
+                    !exactAlarms && asOftenAsAllowed ->
+                        "Exact alarms are off again, so the next poll will be deferred."
+                    !exactAlarms ->
+                        "Needs Android's exact-alarm grant. Without it an alarm poll is no " +
+                            "faster than 15 minutes."
+                    asOftenAsAllowed -> "About every 9 minutes in Doze. Uses more battery."
+                    else -> "An alarm instead of WorkManager, about every 9 minutes in Doze."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (!exactAlarms) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (!exactAlarms) {
+                TextButton(onClick = { ExactAlarms.openSettings(context) }) {
+                    Text("Allow exact alarms")
+                }
+            }
 
             HorizontalDivider()
             Text("Notifications", style = MaterialTheme.typography.titleMedium)

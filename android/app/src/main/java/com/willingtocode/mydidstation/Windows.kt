@@ -22,15 +22,23 @@ internal object Windows {
     /** How far a poll reaches back before the last window ended, for late arrivals. */
     const val OVERLAP_SECONDS = DAY_SECONDS
 
-    /** The first look at a number or mailbox, and the most one request may ask for. */
-    const val INITIAL_WINDOW_SECONDS = 30L * DAY_SECONDS
-    const val MAX_RANGE_SECONDS = INITIAL_WINDOW_SECONDS
+    /**
+     * The first look at a number: one day, so a blank install is useful immediately.
+     *
+     * It used to be the same thirty days as the per-request cap, which made the first open
+     * of a busy number a month-long download before anything appeared. Everything older is
+     * filled by [Sync.backfillAll] and the load-more control, thirty days at a time.
+     */
+    const val FIRST_WINDOW_SECONDS = DAY_SECONDS
+
+    /** The most one request may ask for, and the step load-more and backfill walk back. */
+    const val MAX_RANGE_SECONDS = 30L * DAY_SECONDS
 
     /** Where load-more stops: two years back. */
     const val LOOKBACK_FLOOR_SECONDS = 2L * 365 * DAY_SECONDS
 
     /** The first look: one window, ending now. */
-    fun first(nowSec: Long): Span = Span(from = nowSec - INITIAL_WINDOW_SECONDS, to = nowSec)
+    fun first(nowSec: Long): Span = Span(from = nowSec - FIRST_WINDOW_SECONDS, to = nowSec)
 
     /**
      * Steady state: start just before the last window ended, so an arrival that landed
@@ -47,7 +55,7 @@ internal object Windows {
      * the honest reading of that is the initial window rather than the beginning of time.
      */
     fun covered(recordedSec: Long, nowSec: Long): Long =
-        if (recordedSec > 0) recordedSec else nowSec - INITIAL_WINDOW_SECONDS
+        if (recordedSec > 0) recordedSec else nowSec - FIRST_WINDOW_SECONDS
 
     /** What the next load-more tap would fetch, or null when there is nothing left to pull. */
     fun lookBackSpan(nowSec: Long, coveredSec: Long): Span? {

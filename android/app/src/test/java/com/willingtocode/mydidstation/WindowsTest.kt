@@ -25,9 +25,11 @@ class WindowsTest {
     // The first look at a number or a mailbox.
 
     @Test
-    fun `a first look covers thirty days and ends now`() {
+    fun `a first look covers a day and ends now`() {
+        // The first look is what a blank install waits for, so it is one day; everything older
+        // arrives by backfill or by load-more, thirty days at a time.
         val window = Windows.first(now)
-        assertEquals(days(30), window.from)
+        assertEquals(days(1), window.from)
         assertEquals(now, window.to)
     }
 
@@ -40,8 +42,9 @@ class WindowsTest {
     }
 
     @Test
-    fun `one request asks for the same span as the first look`() {
-        assertEquals(Windows.INITIAL_WINDOW_SECONDS, Windows.MAX_RANGE_SECONDS)
+    fun `the first look is a day and one request may ask for thirty`() {
+        assertEquals(Windows.DAY_SECONDS, Windows.FIRST_WINDOW_SECONDS)
+        assertEquals(30L * Windows.DAY_SECONDS, Windows.MAX_RANGE_SECONDS)
     }
 
     // Steady state polling.
@@ -89,8 +92,10 @@ class WindowsTest {
     // What is known to be covered.
 
     @Test
-    fun `a number with no record is treated as one window deep`() {
-        assertEquals(days(30), Windows.covered(recordedSec = 0L, nowSec = now))
+    fun `a number with no record is treated as one day deep`() {
+        // No record means the number was stored by a version that kept none, and the honest
+        // reading is the first window, which is now a day.
+        assertEquals(days(1), Windows.covered(recordedSec = 0L, nowSec = now))
     }
 
     @Test
@@ -153,7 +158,8 @@ class WindowsTest {
             taps++
             assertTrue("load-more never terminated", taps < 60)
         }
-        assertEquals("two years of thirty day taps", 24, taps)
+        // One day to the floor in thirty day steps: the twenty-fifth lands on it exactly.
+        assertEquals("two years of thirty day taps", 25, taps)
         assertEquals("stopped exactly at the floor", now - Windows.LOOKBACK_FLOOR_SECONDS, covered)
     }
 

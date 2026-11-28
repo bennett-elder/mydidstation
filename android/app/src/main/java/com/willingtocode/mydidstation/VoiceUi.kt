@@ -3,10 +3,8 @@ package com.willingtocode.mydidstation
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
-import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -1829,12 +1827,9 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
         // until a call arrives and does not ring. Nothing ever asked for the grant: the manifest
         // declared the permission, the code fell back to the inexact alarm and logged it, and
         // from Android 14 the grant is off by default for a new install.
-        val alarms = remember(context) { context.getSystemService(AlarmManager::class.java) }
-        fun exactAlarmsAllowed(): Boolean =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms?.canScheduleExactAlarms() == true
-        var exactAlarms by remember { mutableStateOf(exactAlarmsAllowed()) }
+        var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
         LifecycleResumeEffect(Unit) {
-            val now = exactAlarmsAllowed()
+            val now = ExactAlarms.allowed(context)
             // A grant given on the system page only applies to alarms set after it, and the one
             // already in flight was set the inexact way.
             if (now != exactAlarms) {
@@ -1850,17 +1845,7 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
             error = !exactAlarms,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarms) {
-            TextButton(
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                                .setData(Uri.parse("package:${context.packageName}"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                },
-            ) { Text("Allow exact alarms for the line refresh") }
+            TextButton(onClick = { ExactAlarms.openSettings(context) }) { Text("Allow exact alarms for the line refresh") }
         }
     }
 }
