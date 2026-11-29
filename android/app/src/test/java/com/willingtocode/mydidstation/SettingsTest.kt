@@ -271,6 +271,15 @@ class SettingsTest {
         assertEquals(0L, settings().lastPollAt())
     }
 
+    @Test
+    fun `a pass start defaults to none and round-trips`() {
+        // Zero means no pass is running, which is what a fresh worker checks for.
+        val s = settings()
+        assertEquals(0L, s.passStartedAt())
+        s.setPassStartedAt(1_234L)
+        assertEquals(1_234L, s.passStartedAt())
+    }
+
     /**
      * The bug this replaced: `Container` built the old encrypted store in its
      * constructor, so a device with an unusable Keystore crashed on launch.

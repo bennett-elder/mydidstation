@@ -145,6 +145,20 @@ class Settings(
         prefs.edit().putLong(KEY_LAST_POLL, millis).apply()
     }
 
+    /**
+     * When the pass that is running first started, or 0 when none is.
+     *
+     * Written when a worker begins with no value and cleared when it reaches a result, so an
+     * interruption that restarts the walk still measures the next poll from the first start rather
+     * than from the restart. A dozing device restarts a long pass often, and measuring from the
+     * restart would push the clock out again every time.
+     */
+    fun passStartedAt(): Long = prefs.getLong(KEY_PASS_STARTED, 0L)
+
+    fun setPassStartedAt(millis: Long) {
+        prefs.edit().putLong(KEY_PASS_STARTED, millis).apply()
+    }
+
     /** API base URL. Overridable so the app can be pointed at a local mock. */
     override fun endpoint(): String =
         prefs.getString(KEY_ENDPOINT, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_ENDPOINT
@@ -226,6 +240,7 @@ class Settings(
         private const val FIELD_EMAIL = "email"
         private const val FIELD_PASSWORD = "password"
         private const val KEY_LAST_POLL = "last_poll_at"
+        private const val KEY_PASS_STARTED = "pass_started_at"
         private const val KEY_ENDPOINT = "api_endpoint"
         private const val KEY_FOREGROUND_SECONDS = "foreground_seconds"
         private const val KEY_BACKGROUND_MINUTES = "background_minutes"

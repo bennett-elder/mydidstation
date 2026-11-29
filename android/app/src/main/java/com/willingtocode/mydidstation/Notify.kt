@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -95,9 +96,20 @@ class AndroidNotifier(private val context: Context) : Notifier {
     }
 
     override fun newIncoming(did: String, contact: String, body: String, count: Int) {
-        if (VisibleThread.key == VisibleThread.of(did, contact)) return
-        if (!Settings(context).notificationsEnabled()) return
-        if (!manager.areNotificationsEnabled()) return
+        // Each early return says why, so a latency check can tell "the poll was slow" from
+        // "there was nothing to post".
+        if (VisibleThread.key == VisibleThread.of(did, contact)) {
+            Log.i(TAG, "not posting $contact on $did: that thread is on screen")
+            return
+        }
+        if (!Settings(context).notificationsEnabled()) {
+            Log.i(TAG, "not posting $contact on $did: notifications are turned off")
+            return
+        }
+        if (!manager.areNotificationsEnabled()) {
+            Log.i(TAG, "not posting $contact on $did: the system refuses notifications")
+            return
+        }
         ensureChannel()
 
         val open = Intent(context, MainActivity::class.java).apply {
@@ -139,8 +151,10 @@ class AndroidNotifier(private val context: Context) : Notifier {
         // Android 13 can revoke the permission between the check above and here.
         try {
             manager.notify(id(did, contact), notification)
-        } catch (_: SecurityException) {
+            Log.i(TAG, "posted $contact on $did")
+        } catch (revoked: SecurityException) {
             // Nothing to show the user from a background poll; the next one retries.
+            Log.w(TAG, "not postable: the permission went away mid-poll", revoked)
         }
     }
 
@@ -213,6 +227,7 @@ class AndroidNotifier(private val context: Context) : Notifier {
     private fun voicemailId(mailbox: String): Int = "mailbox|$mailbox".hashCode()
 
     private companion object {
+        const val TAG = "Notify"
         const val CHANNEL_ID = "messages"
         const val VOICEMAIL_CHANNEL_ID = "voicemail"
     }

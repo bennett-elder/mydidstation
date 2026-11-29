@@ -85,4 +85,37 @@ class PollAlarmTest {
     fun `before the grant existed an alarm is always exact`() {
         assertTrue(ExactAlarms.allowed(context))
     }
+
+    @Test
+    fun `the next poll is measured from the start of the pass`() {
+        // A six-minute walk leaves three minutes of wait, not nine.
+        val started = 1_000_000L
+        val now = started + 360_000L
+
+        assertEquals(started + 540_000L, PollAlarm.dueAt(started, now))
+    }
+
+    @Test
+    fun `a pass that outlasted the interval waits only the floor`() {
+        // Fourteen minutes of walking is already past the nine it promised, so the only thing
+        // between the passes is the floor that stops this from becoming a loop.
+        val started = 1_000_000L
+        val now = started + 840_000L
+
+        assertEquals(now + PollAlarm.FLOOR_SECONDS * 1000L, PollAlarm.dueAt(started, now))
+    }
+
+    @Test
+    fun `arming from a pass records the time that arithmetic gives`() {
+        val started = System.currentTimeMillis() - 120_000L
+        val expected = started + PollAlarm.INTERVAL_SECONDS * 1000L
+
+        PollAlarm.armFrom(context, started)
+
+        val at = Settings(context).nextPollAt()
+        assertTrue(
+            "armed at $at, expected about $expected",
+            kotlin.math.abs(at - expected) < 2_000L,
+        )
+    }
 }
