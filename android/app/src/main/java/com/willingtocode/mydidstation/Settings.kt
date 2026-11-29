@@ -45,14 +45,15 @@ interface WritableApiSettings : ApiSettings {
  * How often the app polls in the background.
  *
  * Two shapes rather than one number with a floor, because the mechanisms differ: WorkManager's
- * periodic floor is 15 minutes and belongs to WorkManager, while an alarm's floor is Android's
- * Doze limit, about 9 minutes. The cheap path stays the default and the backstop.
+ * periodic floor is 15 minutes and belongs to WorkManager, while an alarm's floor is Android's Doze
+ * limit of about 9 minutes per app, which is when a wake-up may be delivered and not how often a
+ * poll actually happens. The cheap path stays the default and the backstop.
  */
 sealed interface BackgroundCadence {
 
     data class Minutes(val minutes: Int) : BackgroundCadence
 
-    /** As often as Android allows: an exact alarm, about every 9 minutes in Doze. */
+    /** As often as Android allows: an alarm the platform wakes us for, instead of a job. */
     data object AsOftenAsAllowed : BackgroundCadence
 
     fun encode(): String = when (this) {

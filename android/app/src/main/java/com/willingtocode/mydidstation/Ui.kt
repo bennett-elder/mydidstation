@@ -21,6 +21,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -64,16 +66,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
@@ -1072,7 +1080,7 @@ private fun StorageSection(container: Container) {
     val scope = rememberCoroutineScope()
     var voicemail by remember { mutableStateOf(0L to 0) }
     var attachments by remember { mutableStateOf(0L to 0) }
-    var messages by remember { mutableStateOf(0) }
+    var messages by remember { mutableStateOf(0 to 0L) }
     var confirmClear by remember { mutableStateOf(false) }
 
     fun reload() {
@@ -1083,7 +1091,9 @@ private fun StorageSection(container: Container) {
             val media = withContext(Dispatchers.IO) {
                 container.media.sizeBytes() to container.media.count()
             }
-            val stored = withContext(Dispatchers.IO) { container.store.messageCount() }
+            val stored = withContext(Dispatchers.IO) {
+                container.store.messageCount() to container.store.databaseSizeBytes()
+            }
             voicemail = vm
             attachments = media
             messages = stored
@@ -1092,27 +1102,28 @@ private fun StorageSection(container: Container) {
 
     LaunchedEffect(Unit) { reload() }
 
-    fun label(pair: Pair<Long, Int>): String {
-        val (bytes, files) = pair
-        if (files == 0) return "nothing cached"
-        val count = if (files == 1) "1 file" else "$files files"
-        return when {
-            // Bytes and kilobytes are shown as themselves. A 96 KB recording rounded to
-            // "0.0 MB" reads as an empty cache, which is the one thing this row must not say.
-            bytes < 1024 -> "$bytes B · $count"
-            bytes < 1024 * 1024 -> "${bytes / 1024} KB · $count"
-            else -> {
-                val megabytes = bytes / (1024.0 * 1024.0)
-                if (megabytes < 10.0) {
-                    String.format(Locale.getDefault(), "%.1f MB · %s", megabytes, count)
-                } else {
-                    "${megabytes.toLong()} MB · $count"
-                }
+    /** Bytes as themselves, in KB, or in MB. A recording rounded to "0.0 MB" reads as empty. */
+    fun size(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        else -> {
+            val megabytes = bytes / (1024.0 * 1024.0)
+            if (megabytes < 10.0) {
+                String.format(Locale.getDefault(), "%.1f MB", megabytes)
+            } else {
+                "${megabytes.toLong()} MB"
             }
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    fun label(pair: Pair<Long, Int>): String {
+        val (bytes, files) = pair
+        if (files == 0) return "nothing cached"
+        val count = if (files == 1) "1 file" else "$files files"
+        return "${size(bytes)} · $count"
+    }
+
+    Column(Modifier.fillMaxWidth()) {
         Text("Storage", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1160,12 +1171,18 @@ private fun StorageSection(container: Container) {
             Column(Modifier.weight(1f)) {
                 Text("Messages", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    if (messages == 0) "nothing stored" else "$messages stored",
+                    when {
+                        messages.first == 0 -> "nothing stored"
+                        messages.first == 1 -> "1 message · ${size(messages.second)}"
+                        else ->
+                            "${String.format(Locale.getDefault(), "%,d", messages.first)} " +
+                                "messages · ${size(messages.second)}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = { confirmClear = true }, enabled = messages > 0) {
+            TextButton(onClick = { confirmClear = true }, enabled = messages.first > 0) {
                 Text("Clear")
             }
         }
@@ -2225,16 +2242,23 @@ private fun rememberTimeStyle(): TimeStyle {
 }
 
 /** A label and a row of mutually exclusive choices, used for the sync cadence. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChoiceRow(
     label: String,
     options: List<Pair<String, Int>>,
     selected: Int,
     onPick: (Int) -> Unit,
+    info: String? = null,
 ) {
     Column {
-        Text(label, style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodySmall)
+            info?.let { InfoTip(it) }
+        }
+        // Wrapped rather than clipped: "as often as allowed" is longer than an interval, and a
+        // fourth choice that fell off the edge of the screen would be worse than none.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             options.forEach { (text, value) ->
                 val chosen = value == selected
                 TextButton(onClick = { onPick(value) }) {
@@ -2249,6 +2273,41 @@ private fun ChoiceRow(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * The small (i) that keeps the reasoning off the screen.
+ *
+ * A tap opens the tooltip and a tap anywhere else closes it, because a long press is the only
+ * gesture a hover-less tooltip answers to and nobody guesses that. Persistent so a paragraph stays
+ * readable instead of vanishing under a thumb.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoTip(text: String) {
+    val state = rememberTooltipState(isPersistent = true)
+    val scope = rememberCoroutineScope()
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip {
+                Text(text, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        state = state,
+    ) {
+        IconButton(
+            onClick = { scope.launch { state.show() } },
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.Outlined.Info,
+                contentDescription = "About this setting",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -2358,9 +2417,213 @@ fun SettingsScreen(
     ) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                // Storage's inset, kept for every section: the page reads as one column with a
+                // margin wide enough that section titles and their rows line up together.
+                .padding(horizontal = 32.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text(
+                "Sync",
+                style = MaterialTheme.typography.titleMedium,
+                // Hidden on purpose: long-press to reveal the endpoint override, so
+                // this stays out of the way of ordinary use but is reachable when
+                // pointing the app at the mock server.
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onLongPress = { showEndpoint = !showEndpoint })
+                },
+            )
+            if (showEndpoint) {
+                val focus = LocalFocusManager.current
+                // The store normalizes what it is given: it trims, and an empty or
+                // default value clears the override. Showing what is in force rather
+                // than what was typed keeps that honest.
+                fun commitEndpoint() {
+                    if (!settingsLoaded) return
+                    if (endpoint == activeEndpoint) return
+                    // The write and the read-back both go through the Keystore, so neither
+                    // belongs on the thread that is drawing the screen.
+                    val typed = endpoint
+                    scope.launch {
+                        val stored = withContext(Dispatchers.IO) {
+                            container.settings.setEndpoint(typed)
+                            container.settings.endpoint()
+                        }
+                        activeEndpoint = stored
+                        endpoint = stored
+                    }
+                }
+                // Back or leaving the screen can happen without the field losing focus
+                // first, so the edit is written on the way out too. The state below has
+                // to be the latest value, not the one from the composition that created
+                // this effect.
+                val latest = rememberUpdatedState(endpoint)
+                DisposableEffect(Unit) {
+                    onDispose { container.settings.setEndpoint(latest.value) }
+                }
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("API endpoint") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { if (!it.isFocused) commitEndpoint() },
+                )
+                Text(
+                    if (activeEndpoint == Settings.DEFAULT_ENDPOINT) "In force: VoIP.ms"
+                    else "In force: $activeEndpoint",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                // Focus loss alone is not enough: tapping plain text does not take focus
+                // away from a text field, so an edit would sit uncommitted while the app
+                // kept using the old endpoint. The button is the deliberate commit.
+                TextButton(
+                    onClick = {
+                        commitEndpoint()
+                        focus.clearFocus()
+                    },
+                    enabled = endpoint != activeEndpoint,
+                ) {
+                    Text("Use this endpoint")
+                }
+                Text(
+                    "For the mock server, use http://10.0.2.2:8765/rest.php on an " +
+                        "emulator. Only a debug build talks cleartext, and only to that " +
+                        "host. Clearing the field puts it back to VoIP.ms. Credentials " +
+                        "are sent to whatever is in here, so treat it as a development " +
+                        "control.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(
+                "One request per number per poll.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Read before the row is built, because the timer is offered only when the grant
+            // exists. A disabled fourth choice with a paragraph under it read as a broken
+            // control, and a choice that is not there cannot be mistaken for one.
+            var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
+            LifecycleResumeEffect(Unit) {
+                val now = ExactAlarms.allowed(context)
+                if (now != exactAlarms) {
+                    exactAlarms = now
+                    // Taking the grant away deletes the pending exact alarm, and giving it back
+                    // does not restore it, so the clock has to be set again either way.
+                    if (asOftenAsAllowed) SyncWorker.schedule(context, rearm = true)
+                }
+                onPauseOrDispose { }
+            }
+            // The timer is the fourth choice in this row rather than a control underneath it, so
+            // it reads as another way to do the background poll and not as a separate feature.
+            val asOften = -1
+            ChoiceRow(
+                label = "While a number is open",
+                options = listOf("30 s" to 30, "60 s" to 60, "2 min" to 120, "off" to 0),
+                selected = foreground,
+                onPick = {
+                    foreground = it
+                    container.settings.setForegroundSeconds(it)
+                },
+                info = "Only the number on screen is polled, one request per tick, and only " +
+                    "while that screen is in front of you.",
+            )
+            ChoiceRow(
+                label = "In the background",
+                // Fastest first: the timer is the reason this row exists, and the intervals read
+                // as the fallbacks they are.
+                options = listOfNotNull(
+                    ("as often as allowed" to asOften).takeIf { exactAlarms },
+                    "15 min" to 15,
+                    "30 min" to 30,
+                    "60 min" to 60,
+                ),
+                selected = if (asOftenAsAllowed) asOften else background,
+                onPick = { picked ->
+                    if (picked == asOften) {
+                        asOftenAsAllowed = true
+                        container.settings.setBackgroundCadence(
+                            BackgroundCadence.AsOftenAsAllowed,
+                        )
+                    } else {
+                        asOftenAsAllowed = false
+                        background = picked
+                        container.settings.setBackgroundCadence(BackgroundCadence.Minutes(picked))
+                    }
+                    // Re-arm so a new choice applies now, not after the interval already running.
+                    SyncWorker.schedule(context, rearm = true)
+                },
+                info = "Polling tries every 9 minutes, which is the floor Android sets for alarms. " +
+                    "The 15, 30 and 60 minute choices are WorkManager jobs, and WorkManager will " +
+                    "not run one more often than every 15 minutes. Doze can still hold a wake-up " +
+                    "back, so a poll can land a quarter of an hour or more after the one before. " +
+                    "The timer needs the exact-alarm permission and uses more battery.",
+            )
+            if (!exactAlarms) {
+                Text(
+                    if (asOftenAsAllowed) {
+                        "Exact alarms were turned off, so the next poll will be deferred."
+                    } else {
+                        "As often as allowed needs Android's exact-alarm permission."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                TextButton(onClick = { ExactAlarms.openSettings(context) }) {
+                    Text("Allow exact alarms")
+                }
+            }
+
+            HorizontalDivider()
+            Text("Notifications", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "One notification per conversation, replaced as more messages arrive. " +
+                    "The thread you are reading never notifies, and opening a thread " +
+                    "clears its notification.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ChoiceRow(
+                label = "When a poll finds new messages",
+                options = listOf("on" to 1, "off" to 0),
+                selected = if (notifyOn) 1 else 0,
+                onPick = {
+                    notifyOn = it == 1
+                    container.settings.setNotificationsEnabled(notifyOn)
+                    if (notifyOn) askToNotify()
+                },
+            )
+            if (notifyOn && !notifyAllowed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Android is blocking notifications for this app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { askToNotify() }) { Text("Allow") }
+                }
+            }
+
+            HorizontalDivider()
+            StorageSection(container)
+
+            // Calls after the sections that change often, and credentials after calls: the
+            // bottom of this page is the once-only setup. The status is the same one the
+            // Calls tab shows, so the two pages cannot disagree.
+            HorizontalDivider()
+            // Keyed so saving a new account recomposes the section instead of leaving it
+            // with the previous account's name until the tab is reopened.
+            key(voiceRevision) {
+                VoiceSection(container, onOpenVoice, flat = true)
+            }
+
+            // Last on purpose. Credentials are entered once and then left alone, while everything
+            // above is something a person adjusts. This sat at the top, which made the one section
+            // that never changes the first thing on the screen.
+            HorizontalDivider()
             Text("VoIP.ms API credentials", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Main Menu → SOAP & REST/JSON API. Enable the API, set an API password, " +
@@ -2441,210 +2704,6 @@ fun SettingsScreen(
                 ) {
                     Text(if (count == 1) "View the number" else "View $count numbers")
                 }
-            }
-
-            HorizontalDivider()
-            StorageSection(container)
-            HorizontalDivider()
-            Text(
-                "Sync",
-                style = MaterialTheme.typography.titleMedium,
-                // Hidden on purpose: long-press to reveal the endpoint override, so
-                // this stays out of the way of ordinary use but is reachable when
-                // pointing the app at the mock server.
-                modifier = Modifier.pointerInput(Unit) {
-                    detectTapGestures(onLongPress = { showEndpoint = !showEndpoint })
-                },
-            )
-            if (showEndpoint) {
-                val focus = LocalFocusManager.current
-                // The store normalizes what it is given: it trims, and an empty or
-                // default value clears the override. Showing what is in force rather
-                // than what was typed keeps that honest.
-                fun commitEndpoint() {
-                    if (!settingsLoaded) return
-                    if (endpoint == activeEndpoint) return
-                    // The write and the read-back both go through the Keystore, so neither
-                    // belongs on the thread that is drawing the screen.
-                    val typed = endpoint
-                    scope.launch {
-                        val stored = withContext(Dispatchers.IO) {
-                            container.settings.setEndpoint(typed)
-                            container.settings.endpoint()
-                        }
-                        activeEndpoint = stored
-                        endpoint = stored
-                    }
-                }
-                // Back or leaving the screen can happen without the field losing focus
-                // first, so the edit is written on the way out too. The state below has
-                // to be the latest value, not the one from the composition that created
-                // this effect.
-                val latest = rememberUpdatedState(endpoint)
-                DisposableEffect(Unit) {
-                    onDispose { container.settings.setEndpoint(latest.value) }
-                }
-                OutlinedTextField(
-                    value = endpoint,
-                    onValueChange = { endpoint = it },
-                    label = { Text("API endpoint") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { if (!it.isFocused) commitEndpoint() },
-                )
-                Text(
-                    if (activeEndpoint == Settings.DEFAULT_ENDPOINT) "In force: VoIP.ms"
-                    else "In force: $activeEndpoint",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // Focus loss alone is not enough: tapping plain text does not take focus
-                // away from a text field, so an edit would sit uncommitted while the app
-                // kept using the old endpoint. The button is the deliberate commit.
-                TextButton(
-                    onClick = {
-                        commitEndpoint()
-                        focus.clearFocus()
-                    },
-                    enabled = endpoint != activeEndpoint,
-                ) {
-                    Text("Use this endpoint")
-                }
-                Text(
-                    "For the mock server, use http://10.0.2.2:8765/rest.php on an " +
-                        "emulator. Only a debug build talks cleartext, and only to that " +
-                        "host. Clearing the field puts it back to VoIP.ms. Credentials " +
-                        "are sent to whatever is in here, so treat it as a development " +
-                        "control.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Text(
-                "Polling costs one request per number per tick, so these are the two " +
-                    "knobs that decide how much the app talks to VoIP.ms.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceRow(
-                label = "While a number is open",
-                options = listOf("30 s" to 30, "60 s" to 60, "2 min" to 120, "off" to 0),
-                selected = foreground,
-                onPick = {
-                    foreground = it
-                    container.settings.setForegroundSeconds(it)
-                },
-            )
-            ChoiceRow(
-                label = "In the background",
-                options = listOf("15 min" to 15, "30 min" to 30, "60 min" to 60),
-                selected = if (asOftenAsAllowed) -1 else background,
-                onPick = {
-                    asOftenAsAllowed = false
-                    background = it
-                    container.settings.setBackgroundCadence(BackgroundCadence.Minutes(it))
-                    // Re-arm so the new interval applies now, not after the old one.
-                    SyncWorker.schedule(context, rearm = true)
-                },
-            )
-            // The alarm cadence is disabled, not merely warned about, until the grant exists.
-            // The 9-minute figure belongs to setExactAndAllowWhileIdle; the inexact fallback
-            // can be 15 minutes or more in Doze, so an ungranted alarm poll would be no faster
-            // than the one above while looking like it was.
-            var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
-            LifecycleResumeEffect(Unit) {
-                val now = ExactAlarms.allowed(context)
-                if (now != exactAlarms) {
-                    exactAlarms = now
-                    // Taking the grant away deletes the pending exact alarm, and giving it back
-                    // does not restore it, so the punctual clock has to be set again either way.
-                    if (asOftenAsAllowed) SyncWorker.schedule(context, rearm = true)
-                }
-                onPauseOrDispose { }
-            }
-            TextButton(
-                enabled = exactAlarms,
-                onClick = {
-                    asOftenAsAllowed = true
-                    container.settings.setBackgroundCadence(BackgroundCadence.AsOftenAsAllowed)
-                    SyncWorker.schedule(context, rearm = true)
-                },
-            ) {
-                Text(
-                    // The number first: it is the thing being chosen, and the old wording only
-                    // said 9 in the line underneath, which read as an option that was missing.
-                    "9 min, as often as Android allows",
-                    fontWeight = if (asOftenAsAllowed) FontWeight.Bold else FontWeight.Normal,
-                    color = if (asOftenAsAllowed) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-            Text(
-                when {
-                    !exactAlarms && asOftenAsAllowed ->
-                        "Exact alarms are off again, so the next poll will be deferred."
-                    !exactAlarms ->
-                        "Needs Android's exact-alarm grant. Without it an alarm poll is no " +
-                            "faster than 15 minutes."
-                    asOftenAsAllowed -> "About every 9 minutes in Doze. Uses more battery."
-                    else -> "An alarm instead of WorkManager, about every 9 minutes in Doze."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (!exactAlarms) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            if (!exactAlarms) {
-                TextButton(onClick = { ExactAlarms.openSettings(context) }) {
-                    Text("Allow exact alarms")
-                }
-            }
-
-            HorizontalDivider()
-            Text("Notifications", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "One notification per conversation, replaced as more messages arrive. " +
-                    "The thread you are reading never notifies, and opening a thread " +
-                    "clears its notification.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceRow(
-                label = "When a poll finds new messages",
-                options = listOf("on" to 1, "off" to 0),
-                selected = if (notifyOn) 1 else 0,
-                onPick = {
-                    notifyOn = it == 1
-                    container.settings.setNotificationsEnabled(notifyOn)
-                    if (notifyOn) askToNotify()
-                },
-            )
-            if (notifyOn && !notifyAllowed) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Android is blocking notifications for this app.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { askToNotify() }) { Text("Allow") }
-                }
-            }
-
-            // Calls last, because they are the newest thing the account does and the
-            // sections above are what someone came to this page for. The status is the
-            // same one the Calls tab shows, so the two pages cannot disagree.
-            HorizontalDivider()
-            // Keyed so saving a new account recomposes the section instead of leaving it
-            // with the previous account's name until the tab is reopened.
-            key(voiceRevision) {
-                VoiceSection(container, onOpenVoice)
             }
         }
     }

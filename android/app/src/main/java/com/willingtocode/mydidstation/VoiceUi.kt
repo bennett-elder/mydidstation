@@ -1649,6 +1649,37 @@ internal fun Section(
     }
 }
 
+/**
+ * A section that can be a card or plain text.
+ *
+ * The voice screens are a stack of cards, so the card is the default. The settings page is one
+ * column with no other cards, and asks for the flat form: a lone card in the middle of it reads as
+ * a different app.
+ */
+@Composable
+internal fun SectionOrFlat(
+    title: String,
+    subtitle: String? = null,
+    flat: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!flat) {
+        Section(title, subtitle, content)
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        content()
+    }
+}
+
 /** One label and one value, the shape of everything in the account block. */
 @Composable
 internal fun Detail(label: String, value: String, error: Boolean = false) {
@@ -1698,7 +1729,7 @@ internal fun MicrophonePermission(enabled: Boolean) {
  * for why a call did not ring looks in Settings, not behind a dialer.
  */
 @Composable
-internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
+internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: Boolean = false) {
     val voice = container.voice
     val settings = voice.apiSettings
     val context = LocalContext.current
@@ -1724,10 +1755,11 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
         ActivityResultContracts.RequestPermission(),
     ) { notifyAllowed = it }
 
-    Section(
+    SectionOrFlat(
         "Voice calls",
         "Which numbers this phone answers, whether the provider can reach it, and what " +
             "Android is allowed to do to the line while the screen is off.",
+        flat,
     ) {
         if (account.isBlank()) {
             Text(
@@ -1739,7 +1771,7 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
             Button(onClick = onOpenVoice, modifier = Modifier.fillMaxWidth()) {
                 Text("Set up calling")
             }
-            return@Section
+            return@SectionOrFlat
         }
 
         Detail("account", account)
@@ -1778,13 +1810,6 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
                 error = verdict is Voice.Agreement.Disagrees ||
                     verdict is Voice.Agreement.Unreachable,
             )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onOpenVoice) { Text("Lines and registration") }
-            TextButton(onClick = { context.startActivity(TelecomBridge.settingsIntent()) }) {
-                Text("Android call settings")
-            }
         }
 
         // A call rings through a notification, so without permission it can arrive and not
@@ -1846,6 +1871,16 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit) {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarms) {
             TextButton(onClick = { ExactAlarms.openSettings(context) }) { Text("Allow exact alarms for the line refresh") }
+        }
+
+        // The ways out, last. Everything above reads as one list of facts, and the rows that carry
+        // an action keep that action directly beneath them: the plain rows first, then the ones
+        // that can ask for something, then where to go to change the rest.
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onOpenVoice) { Text("Lines and registration") }
+            TextButton(onClick = { context.startActivity(TelecomBridge.settingsIntent()) }) {
+                Text("Android call settings")
+            }
         }
     }
 }
