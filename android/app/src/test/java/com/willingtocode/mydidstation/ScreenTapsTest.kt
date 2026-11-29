@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -405,18 +406,39 @@ class ScreenTapsTest {
     }
 
     @Test
+    fun `the info icon explains the background choices`() {
+        // The detail behind the (i): the row shows four choices and nothing else, so the reason
+        // those two mechanisms exist has to be reachable from the icon and nowhere else. Second
+        // icon, because the foreground row has one first.
+        val container = configured()
+        compose.setContent {
+            MyDidStationTheme { SettingsScreen(container, onShowNumbers = {}, onOpenVoice = {}) }
+        }
+
+        compose.onAllNodesWithContentDescription("About this setting")[1].performScrollTo()
+            .performClick()
+
+        compose.waitUntil(timeoutMillis = PATIENCE_MS) {
+            compose.onAllNodesWithText("WorkManager will not run", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
     fun `saving credentials writes them where the API reads them`() {
         // The screen's whole job. The two fields are the only text inputs on it, so they are
         // addressed in order: that keeps this from depending on how the labels are worded.
+        // Scrolled to first, because the credentials belong at the bottom of the page now: they
+        // are entered once and then left alone.
         val container = container()
         compose.setContent {
             MyDidStationTheme { SettingsScreen(container, onShowNumbers = {}, onOpenVoice = {}) }
         }
 
         val fields = compose.onAllNodes(hasSetTextAction())
-        fields[0].performTextInput("user@example.com")
-        fields[1].performTextInput("secret")
-        compose.onNodeWithText("Save and find numbers").performClick()
+        fields[0].performScrollTo().performTextInput("user@example.com")
+        fields[1].performScrollTo().performTextInput("secret")
+        compose.onNodeWithText("Save and find numbers").performScrollTo().performClick()
 
         compose.waitUntil(timeoutMillis = PATIENCE_MS) { container.settings.credentials() != null }
         assertEquals("user@example.com" to "secret", container.settings.credentials())

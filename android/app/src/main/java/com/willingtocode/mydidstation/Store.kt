@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
 
 /** One row per DID, with the counts the main list shows. */
 data class DidRow(
@@ -619,6 +620,18 @@ class Store(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM message", null).use {
             if (it.moveToFirst()) it.getInt(0) else 0
         }
+    }
+
+    /**
+     * Bytes the message store occupies on disk, including its write-ahead log.
+     *
+     * One file plus two sidecars, and the log can be the largest of the three while a poll is
+     * writing. Stored text is cheap next to audio, which is why the Storage rows are counted
+     * separately rather than added up.
+     */
+    fun databaseSizeBytes(): Long = synchronized(lock) {
+        val main = File(readableDatabase.path)
+        main.length() + File("${main.path}-wal").length() + File("${main.path}-shm").length()
     }
 
     /**
