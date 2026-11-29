@@ -43,8 +43,12 @@ days per tap down to a two-year floor.
   are reading never notifies, and opening a thread clears its notification.
 - **A status strip** on both lists, showing how long the last refresh took and how
   long until the next background run.
-- **Cadence you choose.** 30 s, 60 s, 2 minutes, or off while a number is open, and
-  15, 30, or 60 minutes in the background.
+- **Cadence you choose.** 30 s, 60 s, 2 minutes, or off while a number is open.
+  In the background: 15, 30, or 60 minutes, or **as often as Android allows**, which
+  swaps WorkManager's job for an alarm so a poll can come sooner than 15 minutes. The
+  alarm needs Android's exact-alarm permission, uses more battery, and asks to be
+  woken every 9 minutes, which is the floor Android sets. Doze can still hold a
+  wake-up back, so 9 minutes is the floor and not a promise.
 - **MMS photos.** A picture arrives, is downloaded over a capped stream, identified
   from its first bytes rather than its URL, cached under a hash of the link, and
   drawn at its own aspect ratio so nothing is cropped. Tap it to open it larger,
@@ -53,6 +57,8 @@ days per tap down to a two-year floor.
   has the bytes, and video, OGG, MIDI, and PDF open externally.
 - **Credentials** in Keystore-backed encrypted preferences. The database is local
   SQLite and is never synced anywhere.
+- **Storage** in Settings says what the voicemail audio, the MMS attachments and the
+  message database each occupy, with the message count, and a Clear for each.
 - **Voicemail**, in its own tab. Every mailbox on the account is listed with its
   count of new messages, and each recording shows its transcript when the account
   has transcription enabled. Audio plays inline with 5 second seeking, is cached so
@@ -85,8 +91,13 @@ Said plainly, because you will hit these:
   its link, which shows as an empty attachment rather than playing; that is the
   server having nothing to serve, not a rendering fault. Sending media is not built.
 - **Numbers, not names.** There is no contact lookup or avatar.
-- **No push.** Latency is bounded by the poll interval, which is between 15 and 60
-  minutes in the background.
+- **No search.** There is no way to search message text. You scroll the thread, or
+  load further back a month at a time.
+- **No missed-call notification.** A call that rang and went unanswered appears in
+  the Calls tab, and nothing tells you it happened.
+- **No push.** Latency is bounded by the poll interval: 15 minutes at the fastest on
+  the default cadence, about 9 with the alarm cadence, and Doze can stretch either.
+  Nothing here arrives instantly.
 
 `notes/BACKLOG.md` in a working copy ranks these by value per hour, with the
 implementation notes for each.
