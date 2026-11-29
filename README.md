@@ -148,7 +148,7 @@ and a version is never published twice.
 
 The version lives in `android/version.properties`, which is committed. Nothing
 computes a version during a build, so a commit always produces the same numbers:
-`0.11.160449` / `11160449` at the time of writing, meaning months since December
+`0.11.291809` / `11291809` at the time of writing, meaning months since December
 2025, then day and time. `scripts/version.sh write` rewrites that file from the
 clock and refuses to run under CI, so the file only ever changes when a person
 commits it.
