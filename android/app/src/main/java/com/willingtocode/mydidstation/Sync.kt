@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** What one tap of the load-more control would fetch. */
 data class LookBack(val days: Int, val more: Boolean)
@@ -205,10 +206,18 @@ class Sync(
     }
 
     /** Returns the number of messages that were new to us. */
-    suspend fun refreshDid(did: String, verify: Boolean = true): Int = withContext(Dispatchers.IO) {
+    suspend fun refreshDid(
+        did: String,
+        verify: Boolean = true,
+        owner: Int? = null,
+    ): Int = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000
         val cursor = store.windowEnd(did)
-        val added = if (cursor == 0L) firstSync(did, now, verify) else poll(did, cursor, now, verify)
+        val added = if (cursor == 0L) {
+            firstSync(did, now, verify, owner)
+        } else {
+            poll(did, cursor, now, verify, owner)
+        }
         store.setWindowEnd(did, now)
         added
     }
@@ -221,8 +230,8 @@ class Sync(
      * whose sync failed looked like "refreshes are slow": its cursors stayed at zero, so every
      * refresh repeated the whole first window, and neither logcat nor the screen said why.
      */
-    suspend fun refreshDidOrLog(did: String, verify: Boolean = true): Int = try {
-        refreshDid(did, verify)
+    suspend fun refreshDidOrLog(did: String, verify: Boolean = true, owner: Int? = null): Int = try {
+        refreshDid(did, verify, owner)
     } catch (e: CancellationException) {
         throw e
     } catch (fault: Exception) {
@@ -234,19 +243,37 @@ class Sync(
      * First look at a number, triggered by opening it. One window, stored read
      * because it predates the app and should not arrive as a badge.
      */
-    private suspend fun firstSync(did: String, now: Long, verify: Boolean): Int {
+    private suspend fun firstSync(did: String, now: Long, verify: Boolean, owner: Int?): Int {
         val window = Windows.first(now)
-        val added = ingest(did, fetchWindow(did, window.from, window.to), false, verify = verify)
+        val added = ingest(
+            did,
+            fetchWindow(did, window.from, window.to),
+            false,
+            verify = verify,
+            owner = owner,
+        )
         store.setHistoryStart(did, window.from)
         return added
     }
 
     /** Steady state: one window that starts just before the last one ended. */
-    private suspend fun poll(did: String, cursor: Long, now: Long, verify: Boolean): Int {
+    private suspend fun poll(
+        did: String,
+        cursor: Long,
+        now: Long,
+        verify: Boolean,
+        owner: Int?,
+    ): Int {
         val window = Windows.steady(now, cursor)
         val fresh = mutableListOf<RemoteMsg>()
-        val added =
-            ingest(did, fetchWindow(did, window.from, window.to), true, fresh, verify = verify)
+        val added = ingest(
+            did,
+            fetchWindow(did, window.from, window.to),
+            true,
+            fresh,
+            verify = verify,
+            owner = owner,
+        )
         notifyNew(did, fresh)
         return added
     }
@@ -261,6 +288,11 @@ class Sync(
             // the API does for anything arriving together.
             val newest = messages.maxWithOrNull(compareBy({ it.sentAt }, { it.remoteId }))
                 ?: return@forEach
+            // How stale the newest one is at the moment it is handed over. This is the latency a
+            // person actually feels, from the provider's timestamp to the notification, and it is
+            // the number a doze check is about.
+            val ageSeconds = System.currentTimeMillis() / 1000 - newest.sentAt
+            Log.i(TAG, "$contact on $did: ${messages.size} new, newest ${ageSeconds}s old")
             notifier.newIncoming(did, contact, newest.body, messages.size)
         }
     }
@@ -272,6 +304,34 @@ class Sync(
     /** True for a whole pass, refresh or backfill, so the strip can spin while it waits. */
     private val _working = MutableStateFlow(false)
     val working: StateFlow<Boolean> = _working
+
+    /**
+     * Whose turn it is to walk the numbers.
+     *
+     * Every refresh takes a turn when it starts, and a pass stops at its next boundary once
+     * another pass has taken a newer one. That is what lets a pull take over from a background
+     * refresh instead of running beside it, and it stops between two numbers rather than in the
+     * middle of a request.
+     *
+     * Backfill never takes a turn and never checks one. A pull cannot redo a fill, so
+     * interrupting one would throw away the only copy of that work.
+     */
+    private val turn = PassTurn()
+
+    /** How many passes are running, so the strip keeps its spinner while any of them is. */
+    private val activePasses = AtomicInteger(0)
+
+    /** Null means this caller is not part of a walk and never stands down. */
+    private fun stillOwner(owner: Int?): Boolean = turn.holds(owner)
+
+    private fun beginPass() {
+        activePasses.incrementAndGet()
+        _working.value = true
+    }
+
+    private fun endPass() {
+        _working.value = activePasses.decrementAndGet() > 0
+    }
 
     /**
      * How far back the automatic fill has reached, or null once it is at the floor.
@@ -320,6 +380,7 @@ class Sync(
         unread: Boolean,
         fresh: MutableList<RemoteMsg>? = null,
         verify: Boolean = true,
+        owner: Int? = null,
     ): Int {
         var added = 0
         for (message in messages) {
@@ -342,7 +403,7 @@ class Sync(
         // The body sweep is one request per message, so it belongs to the background poll, not
         // to the pull that is waiting behind it. Measured 2026-11-28: 216 unchecked messages
         // made an interactive refresh look like a hang.
-        if (verify) verifyBodies(did)
+        if (verify) verifyBodies(did, owner)
         return added
     }
 
@@ -355,8 +416,15 @@ class Sync(
      * to ask for the message by id, and the only affordable rule is to ask once per message.
      * `body_checked` records that, so the sweep drains rather than running forever.
      */
-    private suspend fun verifyBodies(did: String) {
+    private suspend fun verifyBodies(did: String, owner: Int?) {
         for (id in store.uncheckedIncoming(did, MAX_BODY_BACKFILL)) {
+            // A newer pass owns the walk now, and it will not do this sweep itself, so there is
+            // nothing to be gained by finishing it here: the next background pass resumes where
+            // this one stopped, because a checked body is recorded as it is checked.
+            if (!stillOwner(owner)) {
+                Log.i(TAG, "body checks stood down for $did, a newer pass is running")
+                return
+            }
             val full = try {
                 api.message(id)
             } catch (e: CancellationException) {
@@ -395,15 +463,19 @@ class Sync(
     }
 
     suspend fun refreshAll(verify: Boolean = true): Int = withContext(Dispatchers.IO) {
-        _working.value = true
+        // Taking the walk is what makes a newer pass take over: the older one reads a different
+        // owner at its next boundary and stops there. Nothing is cancelled mid-request, so the
+        // work a pass already stored stays stored.
+        val mine = turn.take()
+        beginPass()
         try {
-            refreshAllOrThrow(verify)
+            refreshAllOrThrow(verify, mine)
         } finally {
-            _working.value = false
+            endPass()
         }
     }
 
-    private suspend fun refreshAllOrThrow(verify: Boolean): Int {
+    private suspend fun refreshAllOrThrow(verify: Boolean, mine: Int): Int {
         val started = System.currentTimeMillis()
         // Discovery belongs here, once, before the numbers are walked: a number added or removed
         // in the portal has to be in the list this pass uses. `refreshMailboxes` used to repeat
@@ -411,8 +483,15 @@ class Sync(
         discoverDids()
         var added = 0
         for (did in store.enabledDids()) {
+            if (!stillOwner(mine)) {
+                Log.i(
+                    TAG,
+                    "a newer pass took over, so this one stopped before $did after $added new",
+                )
+                return added
+            }
             val one = System.currentTimeMillis()
-            added += refreshDidOrLog(did, verify)
+            added += refreshDidOrLog(did, verify, mine)
             Log.i(TAG, "$did took ${System.currentTimeMillis() - one} ms")
         }
         val mailboxes = System.currentTimeMillis()
@@ -444,9 +523,11 @@ class Sync(
      */
     suspend fun backfillAll(): Int = withContext(Dispatchers.IO) {
         _backfilling.value = true
+        val started = System.currentTimeMillis()
         try {
+            val dids = store.enabledDids()
             var added = 0
-            for (did in store.enabledDids()) {
+            for (did in dids) {
                 added += try {
                     lookBack(did, verify = true)
                 } catch (e: CancellationException) {
@@ -456,6 +537,13 @@ class Sync(
                     0
                 }
             }
+            // Logged like a pass, because a silent fill is what made a doze measurement read as
+            // one long poll when it was really three walks with fills in between.
+            Log.i(
+                TAG,
+                "fill of ${dids.size} number(s) took ${System.currentTimeMillis() - started} ms, " +
+                    "$added older",
+            )
             added
         } finally {
             _backfilling.value = false

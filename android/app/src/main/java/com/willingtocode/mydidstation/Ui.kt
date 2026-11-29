@@ -1357,12 +1357,13 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
                         // whole gesture, and it found nothing the pass would not find.
                         val added = container.sync.refreshAll(verify = false)
                         reload()
-                        // A pull is a poll, so the automatic one moves nine minutes out from
-                        // here instead of firing on the clock that was already running.
+                        // A pull is a poll, so the automatic one is spaced from the start of this
+                        // gesture rather than from the clock that was already running. A gesture
+                        // that took four minutes leaves five, not nine.
                         if (container.settings.backgroundCadence() ==
                             BackgroundCadence.AsOftenAsAllowed
                         ) {
-                            PollAlarm.arm(context)
+                            PollAlarm.armFrom(context, started)
                             scheduleRevision++
                         }
                         status = "Refreshed ${plural(rows.size, "number")}, $added new in " +
