@@ -3,9 +3,11 @@ package com.willingtocode.mydidstation
 /**
  * The credentials for one line, as the SIP stack needs them.
  *
- * Deliberately not persisted. The provider's API returns the sub-account password in the
- * clear, so this app receives it, uses it, and drops it when the process dies. Writing it
- * down would mean a second copy of a secret the provider will hand over again for free.
+ * Superseded: this used to say the password was deliberately never persisted. `Voice.kt` now keeps
+ * the last successful read on disk, sealed, so boot can register before the account refresh
+ * finishes, and re-reads one sub-account when the provider refuses the cached password. What is
+ * still true is that this class holds the value in memory only; the persistence lives in
+ * `writeSipCache` and `VoiceSettings.saveSipCache`, and that is the copy to reason about.
  *
  * [label] is the human name from the API, for the screen only. [codecs] is the sub-account's
  * `allowed_codecs`, which decides whether offering G.722 can do anything.
