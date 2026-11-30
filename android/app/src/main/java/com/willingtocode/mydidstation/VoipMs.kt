@@ -200,6 +200,26 @@ class VoipMs(private val settings: ApiSettings) {
     private suspend fun write(client: OkHttpClient, vararg params: Pair<String, String>): JSONObject =
         once(client, *params)
 
+    /**
+     * A write that may safely be asked twice.
+     *
+     * Setting a flag is absolute, so asking again changes nothing, and the provider stalls this
+     * endpoint the same way it stalls a read. A send is not safe to repeat: asking twice can
+     * deliver two messages, which is why this is opt-in per call rather than the default.
+     */
+    private suspend fun writeAgainOnStall(
+        client: OkHttpClient,
+        vararg params: Pair<String, String>,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            once(client, *params)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            once(client, *params)
+        }
+    }
+
     /** One request, with no opinion about whether to repeat it. */
     private suspend fun once(client: OkHttpClient, vararg params: Pair<String, String>): JSONObject =
         withContext(Dispatchers.IO) {
@@ -417,6 +437,30 @@ class VoipMs(private val settings: ApiSettings) {
      * mailbox's entire history, which produces the same Cloudflare 522 that a 92-day text
      * window does, so callers pass a bounded range.
      */
+    /**
+     * The folder names a mailbox reports.
+     *
+     * Read only when the folders this app knows about do not carry a message. The provider ships
+     * three and offers no way to create a fourth, so this is a sweep of possibility rather than a
+     * routine: if it ever answers with a name the app has not seen, that name is where the
+     * message is and the refusal it would otherwise get is wrong.
+     */
+    suspend fun voicemailFolders(mailbox: String): List<String> {
+        val json = call("method" to "getVoicemailFolders", "mailbox" to mailbox)
+        if (json.optString("status") != "success") {
+            if (isEmptyStatus(json)) return emptyList()
+            throw ApiException(json.optString("status"))
+        }
+        val array = json.optJSONArray("folders") ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until array.length()) {
+            val row = array.optJSONObject(i) ?: continue
+            val value = row.optString("value").trim()
+            if (value.isNotEmpty()) out.add(value)
+        }
+        return out
+    }
+
     suspend fun voicemails(
         mailbox: String,
         folder: String? = null,
@@ -590,7 +634,7 @@ class VoipMs(private val settings: ApiSettings) {
         messageNum: Int,
         listened: Boolean,
     ) {
-        val json = write(
+        val json = writeAgainOnStall(
             http,
             "method" to "markListenedVoicemailMessage",
             "mailbox" to mailbox,

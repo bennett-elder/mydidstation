@@ -19,12 +19,26 @@ class VoicemailCache(private val root: File) {
 
     private fun dir(): File = File(root, "voicemail").apply { mkdirs() }
 
-    fun file(mailbox: String, folder: String, messageNum: Int): File =
-        File(dir(), "$mailbox-${folder.ifBlank { "INBOX" }}-$messageNum.mp3")
+    /**
+     * The file for one recording, named by what the message *is* rather than by where it sits.
+     *
+     * The provider reuses message numbers: measured 2026-11-29, number 69 held a recording from
+     * the 19th in the morning and a new one from the same day in the evening. A name built from
+     * the number therefore pointed at another person's message once the slot was reused, so the
+     * date and caller are the key instead.
+     */
+    private fun name(mailbox: String, date: String, callerId: String): String {
+        val stamp = date.filter { it.isDigit() }.ifBlank { "nodate" }
+        val who = callerId.filter { it.isDigit() }.ifBlank { "unknown" }
+        return "$mailbox-$stamp-$who.mp3"
+    }
+
+    fun file(mailbox: String, date: String, callerId: String): File =
+        File(dir(), name(mailbox, date, callerId))
 
     /** The file when it still holds bytes, null when it is missing or was evicted. */
-    fun existing(mailbox: String, folder: String, messageNum: Int): File? =
-        file(mailbox, folder, messageNum).takeIf { it.isFile && it.length() > 0 }
+    fun existing(mailbox: String, date: String, callerId: String): File? =
+        file(mailbox, date, callerId).takeIf { it.isFile && it.length() > 0 }
 
     /**
      * Writes the bytes and returns the file.
@@ -34,8 +48,8 @@ class VoicemailCache(private val root: File) {
      * under [maxBytes], which is what keeps an always-open Voicemail tab from filling the
      * phone one recording at a time.
      */
-    fun write(mailbox: String, folder: String, messageNum: Int, bytes: ByteArray): File {
-        val target = file(mailbox, folder, messageNum)
+    fun write(mailbox: String, date: String, callerId: String, bytes: ByteArray): File {
+        val target = file(mailbox, date, callerId)
         val temp = File(target.parentFile, target.name + ".part")
         temp.writeBytes(bytes)
         if (!temp.renameTo(target)) {
@@ -78,6 +92,26 @@ class VoicemailCache(private val root: File) {
     }
 
     private val maxBytes: Long = MAX_BYTES
+}
+
+/**
+ * How long the audio in [file] actually plays, or 0 when it cannot be read.
+ *
+ * Used to check a download against the length the listing reported. The provider reuses message
+ * numbers, so a file fetched by slot alone can be somebody else's message, and the length is the
+ * one thing about the bytes that the list's metadata can confirm.
+ */
+internal fun audioDurationMs(file: File): Int {
+    val player = MediaPlayer()
+    return try {
+        player.setDataSource(file.absolutePath)
+        player.prepare()
+        player.duration
+    } catch (e: Exception) {
+        0
+    } finally {
+        runCatching { player.release() }
+    }
 }
 
 /**
