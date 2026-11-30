@@ -518,6 +518,28 @@ class Store(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
     }
 
     /** One mailbox's recordings, newest first. The API gives a date and no time. */
+    /**
+     * Sets the listened flag on one recording.
+     *
+     * Only the flag. The provider moves a message between INBOX and Old when it is marked, and
+     * that move is the server's to make: it arrives with the next fetch rather than being invented
+     * here, which keeps the row's identity honest.
+     */
+    fun setVoicemailListened(
+        mailbox: String,
+        folder: String,
+        messageNum: Int,
+        listened: Boolean,
+    ) = synchronized(lock) {
+        val values = ContentValues().apply { put("listened", if (listened) 1 else 0) }
+        writableDatabase.update(
+            "voicemail",
+            values,
+            "mailbox = ? AND folder = ? AND message_num = ?",
+            arrayOf(mailbox, folder, messageNum.toString()),
+        )
+    }
+
     fun voicemails(mailbox: String): List<VoiceMailRow> = synchronized(lock) {
         val sql = """
             SELECT mailbox, message_num, folder, date, callerid, duration, urgent,
@@ -583,6 +605,22 @@ class Store(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
         val out = mutableListOf<String>()
         readableDatabase.rawQuery(
             "SELECT did FROM did WHERE enabled = 1 AND hidden = 0 ORDER BY did", null,
+        ).use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
+        out
+    }
+
+    /**
+     * The numbers whose voicemail lands in [mailbox].
+     *
+     * The routing is the provider's, read during discovery and stored on the `did` row, so this
+     * is a local read rather than another request. Empty means nothing is routed there, which is
+     * a normal state after the account is rearranged in the portal.
+     */
+    fun didsInMailbox(mailbox: String): List<String> = synchronized(lock) {
+        val out = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT did FROM did WHERE mailbox = ? ORDER BY did",
+            arrayOf(mailbox),
         ).use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
         out
     }

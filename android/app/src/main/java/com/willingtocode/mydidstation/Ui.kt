@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -68,6 +70,8 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -298,6 +302,7 @@ data class Target(val did: String, val contact: String, val mailbox: String = ""
 
 @Composable
 fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}) {
+    val scope = rememberCoroutineScope()
     // A tap on a voicemail notification lands on the mailbox, so the tab and its stack are
     // chosen as initial values rather than corrected after the first frame.
     var tab by remember {
@@ -377,7 +382,23 @@ fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}
                     )
                     NavigationBarItem(
                         selected = tab == Tab.Voicemail,
-                        onClick = { tab = Tab.Voicemail },
+                        onClick = {
+                            tab = Tab.Voicemail
+                            // One mailbox means there is nothing to choose, so the tab opens its
+                            // recordings directly. Back still returns to the list, and a tap from
+                            // there opens it again. The store is read, not the network: on a first
+                            // run with nothing stored, the list is what appears.
+                            if (vm is VmScreen.Mailboxes) {
+                                scope.launch {
+                                    val only = withContext(Dispatchers.IO) {
+                                        container.store.mailboxes()
+                                    }
+                                    if (only.size == 1 && vm is VmScreen.Mailboxes) {
+                                        vm = VmScreen.Messages(only[0].mailbox, only[0].name)
+                                    }
+                                }
+                            }
+                        },
                         icon = { Icon(Icons.Filled.Phone, contentDescription = null) },
                         label = { Text(Tab.Voicemail.label) },
                     )
@@ -533,6 +554,9 @@ fun VoicemailScreen(container: Container, onOpen: (String, String) -> Unit) {
     }
 
     suspend fun refresh() {
+        // Same line the numbers list writes on a pull, so a drag can be told apart from the
+        // refresh this screen does when it opens.
+        android.util.Log.i("Sync", "voicemail pulled")
         busy = true
         status = null
         try {
@@ -555,32 +579,36 @@ fun VoicemailScreen(container: Container, onOpen: (String, String) -> Unit) {
 
     Scaffold(contentWindowInsets = WindowInsets(0),
         topBar = {
-            AppTopBar {
-                TextButton(onClick = { scope.launch { refresh() } }, enabled = !busy) {
-                    Text(if (busy) "Checking…" else "Refresh")
-                }
-            }
+            // No refresh action here. The list pulls like every other list in the app, and a
+            // button that did the same thing was the one screen that disagreed.
+            AppTopBar()
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            status?.let {
-                Text(
-                    it,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (loaded && rows.isEmpty()) {
-                Text(
-                    "No mailboxes yet. They appear once the account reports them.",
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(rows, key = { it.mailbox }) { row ->
-                    MailboxRowItem(row, onClick = { onOpen(row.mailbox, row.name) })
-                    HorizontalDivider()
+        PullToRefreshBox(
+            isRefreshing = busy,
+            onRefresh = { scope.launch { refresh() } },
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                status?.let {
+                    Text(
+                        it,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (loaded && rows.isEmpty()) {
+                    Text(
+                        "No mailboxes yet. They appear once the account reports them.",
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(rows, key = { it.mailbox }) { row ->
+                        MailboxRowItem(row, onClick = { onOpen(row.mailbox, row.name) })
+                        HorizontalDivider()
+                    }
                 }
             }
         }
@@ -666,9 +694,9 @@ private val DownloadGlyph: ImageVector by lazy {
 /**
  * One mailbox's recordings.
  *
- * Tapping a recording downloads it into the cache and plays it. Export and the
- * mark-listened write come next; this makes the mailbox audible, which is the whole point
- * of the screen.
+ * A tap downloads a recording into the cache, and a tap on one that is already there plays it.
+ * The two used to be one gesture, which meant a poke at a long recording started it out loud.
+ * Export and the mark-listened write come next.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -676,7 +704,18 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
     val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf<List<VoiceMailRow>>(emptyList()) }
     var status by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    // The same row the list drew to open this screen. The counts live in the store, not in the
+    // navigation arguments, which is why this header used to show the name and the mailbox
+    // number and nothing else.
+    var summary by remember(mailbox) { mutableStateOf<MailboxRow?>(null) }
+    // Which numbers this box answers for. Stored locally by discovery, so naming them costs no
+    // request and cannot disagree with the account's routing.
+    var handledBy by remember(mailbox) { mutableStateOf<List<String>>(emptyList()) }
+    // Two flags, not one: the bar's "Checking…" and the load-more's "Loading…" are different
+    // jobs, and a single flag made both appear for one action.
+    var checking by remember { mutableStateOf(false) }
+    var loadingOlder by remember { mutableStateOf(false) }
+    val busy = checking || loadingOlder
     var loaded by remember { mutableStateOf(false) }
 
     // "folder/number" rather than the number alone: the API moves a message between
@@ -708,22 +747,33 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
         downloaded = withContext(Dispatchers.IO) {
             source
                 .filter {
-                    container.voicemailCache.existing(it.mailbox, it.folder, it.messageNum) != null
+                    container.voicemailCache.existing(it.mailbox, it.date, it.callerId) != null
                 }
                 .map { "${it.folder}/${it.messageNum}" }
                 .toSet()
         }
     }
 
+    suspend fun loadSummary() {
+        withContext(Dispatchers.IO) {
+            summary = container.store.mailboxes().firstOrNull { it.mailbox == mailbox }
+            handledBy = container.store.didsInMailbox(mailbox)
+        }
+    }
+
     suspend fun loadCached() {
         rows = withContext(Dispatchers.IO) { container.store.voicemails(mailbox) }
+        loadSummary()
         plan = container.sync.voicemailLookBackPlan(mailbox)
         noteDownloaded(rows)
         loaded = true
     }
 
     suspend fun refresh() {
-        busy = true
+        // Attributable in logcat, so a drag can be told apart from the refresh that runs when
+        // the screen opens.
+        android.util.Log.i("Sync", "recordings pulled")
+        checking = true
         status = null
         try {
             container.sync.refreshVoicemails(mailbox)
@@ -734,7 +784,24 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
         plan = container.sync.voicemailLookBackPlan(mailbox)
         noteDownloaded(rows)
         loaded = true
-        busy = false
+        loadSummary()
+        checking = false
+    }
+
+    /** Marks a recording heard or unheard, then re-reads the list so the marker and count move. */
+    suspend fun setListened(row: VoiceMailRow, listened: Boolean) {
+        val ok = container.sync.markVoicemailListened(row, listened)
+        if (!ok) {
+            status = "could not mark it"
+            return
+        }
+        status = null
+        // A local re-read only. The marker and the unread count come from the store, and the
+        // folder move the server makes is left to the next fetch so a row that is still playing
+        // keeps its identity while it plays.
+        rows = withContext(Dispatchers.IO) { container.store.voicemails(row.mailbox) }
+        noteDownloaded(rows)
+        loadSummary()
     }
 
     fun toggle(row: VoiceMailRow) {
@@ -745,18 +812,14 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
             paused = false
             return
         }
-        player.stop()
-        playing = null
-        paused = false
-        fetching = key
-        scope.launch {
-            try {
-                val file = container.sync.voicemailAudioFile(
-                    container.voicemailCache,
-                    row.mailbox,
-                    row.folder,
-                    row.messageNum,
-                )
+        // Already on the device: the tap is the play. Not on the device: the tap is the
+        // download, and playing is the next tap. One gesture for both meant every tap played.
+        if (key in downloaded) {
+            val file = container.voicemailCache.existing(row.mailbox, row.date, row.callerId)
+            if (file != null) {
+                player.stop()
+                playing = null
+                paused = false
                 player.play(file) {
                     if (playing == key) {
                         playing = null
@@ -765,6 +828,22 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
                 }
                 playing = key
                 playingLabel = row.callerId.ifBlank { "Unknown caller" }
+                // A play is a read. The account is told once, here, and the same row can be
+                // marked unread again by long-pressing it.
+                scope.launch { setListened(row, true) }
+                return
+            }
+            // The OS evicted it since the list was drawn, so this tap downloads it again.
+            downloaded = downloaded - key
+        }
+        if (fetching != null) return
+        player.stop()
+        playing = null
+        paused = false
+        fetching = key
+        scope.launch {
+            try {
+                container.sync.voicemailAudioFile(container.voicemailCache, row)
                 failures = failures - key
                 downloaded = downloaded + key
             } catch (e: Exception) {
@@ -777,7 +856,7 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
     fun loadOlder() {
         if (busy) return
         scope.launch {
-            busy = true
+            loadingOlder = true
             try {
                 container.sync.voicemailLookBack(mailbox)
                 rows = withContext(Dispatchers.IO) { container.store.voicemails(mailbox) }
@@ -787,7 +866,7 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
             } catch (e: Exception) {
                 status = e.message ?: "could not load older recordings"
             }
-            busy = false
+            loadingOlder = false
         }
     }
 
@@ -806,11 +885,9 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
 
     Scaffold(contentWindowInsets = WindowInsets(0),
         topBar = {
-            AppTopBar(onBack = onBack) {
-                TextButton(onClick = { scope.launch { refresh() } }, enabled = !busy) {
-                    Text(if (busy) "Checking…" else "Refresh")
-                }
-            }
+            // Back only. The recordings pull to refresh like every other list, so the button
+            // that did the same thing is gone.
+            AppTopBar(onBack = onBack)
         },
         bottomBar = {
             // Only while something is loaded. Skip buttons are here because a long message
@@ -855,54 +932,103 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
             }
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            // Which mailbox this is, now that the bar names the app rather than the page.
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(
-                    name.ifBlank { "Mailbox $mailbox" },
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (name.isNotBlank()) {
-                    Text("Mailbox $mailbox", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            status?.let {
-                Text(
-                    it,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (loaded && rows.isEmpty()) {
-                Text("No recordings in this mailbox.", modifier = Modifier.padding(16.dp))
-            }
-            LazyColumn(Modifier.fillMaxSize()) {
-                // The key cannot be the message number alone. Marking a message listened
-                // moves it from INBOX to Old, so (INBOX, 1) and (Old, 1) can both exist
-                // and a bare number would give the list two identical keys.
-                items(rows, key = { "${it.folder}/${it.messageNum}" }) { row ->
-                    val key = "${row.folder}/${row.messageNum}"
-                    VoiceMailItem(
-                        row = row,
-                        playing = playing == key,
-                        fetching = fetching == key,
-                        downloaded = key in downloaded,
-                        failure = failures[key],
-                        onClick = { toggle(row) },
+        PullToRefreshBox(
+            isRefreshing = checking,
+            onRefresh = { scope.launch { refresh() } },
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // Two counts, two facts. "new in mailbox" is what the provider says the whole box
+                // holds, and it moves with a mailbox poll. "unread of total" is what this screen
+                // has loaded, which is what the rows below can act on and what changes the moment
+                // a recording is played.
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        (summary?.name ?: name).ifBlank { "Mailbox $mailbox" },
+                        style = MaterialTheme.typography.titleMedium,
                     )
-                    HorizontalDivider()
+                    val unread = rows.count { !it.listened }
+                    val oldest = rows.lastOrNull()?.date?.take(10)
+                    Text(
+                        buildString {
+                            summary?.let { row ->
+                                if (row.newCount > 0) {
+                                    append(
+                                        if (row.newCount == 1) "1 new" else "${row.newCount} new",
+                                    )
+                                    append(" in mailbox")
+                                }
+                            }
+                            if (rows.isNotEmpty()) {
+                                if (isNotEmpty()) append(" · ")
+                                append("$unread unread of ${rows.size}")
+                                if (oldest != null) append(" since $oldest")
+                            }
+                        }.ifBlank { "no recordings loaded" },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        buildString {
+                            append("Mailbox ")
+                            append(mailbox)
+                            when (handledBy.size) {
+                                0 -> append(" · no number routed")
+                                1 -> append(" handles ${handledBy[0]}")
+                                else -> {
+                                    // Named rather than counted: the count told you a number
+                                    // existed somewhere else and left you to go find it.
+                                    append(" handles ")
+                                    append(handledBy.joinToString(", "))
+                                }
+                            }
+                            if (summary?.transcription == true) append(" · transcriptions on")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                item {
-                    // Same control as the thread screen, deliberately: one window size,
-                    // one label, one behaviour.
-                    if (plan.more) {
-                        TextButton(
-                            onClick = { loadOlder() },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(if (busy) "Loading…" else "Load ${plan.days} more days")
+                status?.let {
+                    Text(
+                        it,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (loaded && rows.isEmpty()) {
+                    Text("No recordings in this mailbox.", modifier = Modifier.padding(16.dp))
+                }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    // The key cannot be the message number alone. Marking a message listened
+                    // moves it from INBOX to Old, so (INBOX, 1) and (Old, 1) can both exist
+                    // and a bare number would give the list two identical keys.
+                    items(rows, key = { "${it.folder}/${it.messageNum}" }) { row ->
+                        val key = "${row.folder}/${row.messageNum}"
+                        VoiceMailItem(
+                            row = row,
+                            playing = playing == key,
+                            fetching = fetching == key,
+                            downloaded = key in downloaded,
+                            failure = failures[key],
+                            onClick = { toggle(row) },
+                            onSetListened = { listened ->
+                                scope.launch { setListened(row, listened) }
+                            },
+                        )
+                        HorizontalDivider()
+                    }
+                    item {
+                        // Same control as the thread screen, deliberately: one window size,
+                        // one label, one behaviour.
+                        if (plan.more) {
+                            TextButton(
+                                onClick = { loadOlder() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (loadingOlder) "Loading…" else "Load ${plan.days} more days",
+                                )
+                            }
                         }
                     }
                 }
@@ -1216,6 +1342,7 @@ private fun StorageSection(container: Container) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VoiceMailItem(
     row: VoiceMailRow,
@@ -1224,59 +1351,76 @@ private fun VoiceMailItem(
     downloaded: Boolean,
     failure: String?,
     onClick: () -> Unit,
+    onSetListened: (Boolean) -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                row.callerId.ifBlank { "Unknown caller" },
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-            // A download glyph before the duration means the audio is on the device, so this
-            // tap will be instant and will work with no network. The subtitle already
-            // carries "new", so the position next to the duration keeps the two apart.
-            if (downloaded) {
-                Icon(
-                    DownloadGlyph,
-                    contentDescription = "Downloaded",
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                // Long press, not a button: the row already carries a tap and a download glyph,
+                // and the flag is something you reach for rarely and on purpose.
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    row.callerId.ifBlank { "Unknown caller" },
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(6.dp))
+                // A download glyph before the duration means the audio is on the device, so this
+                // tap will be instant and will work with no network. The subtitle already
+                // carries "new", so the position next to the duration keeps the two apart.
+                if (downloaded) {
+                    Icon(
+                        DownloadGlyph,
+                        contentDescription = "Downloaded",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    when {
+                        fetching -> "Downloading…"
+                        playing -> "Playing…"
+                        failure != null -> "Can't play"
+                        else -> row.duration
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
             Text(
-                when {
-                    fetching -> "Downloading…"
-                    playing -> "Playing…"
-                    failure != null -> "Can't play"
-                    else -> row.duration
+                buildString {
+                    append(row.date)
+                    if (row.urgent) append(" · urgent")
+                    if (!row.listened) append(" · new")
+                    if (row.folder.isNotBlank() && row.folder != "INBOX") append(" · ${row.folder}")
                 },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        Text(
-            buildString {
-                append(row.date)
-                if (row.urgent) append(" · urgent")
-                if (!row.listened) append(" · new")
-                if (row.folder.isNotBlank() && row.folder != "INBOX") append(" · ${row.folder}")
-            },
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (failure != null) {
-            Text(
-                failure,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
             )
+            if (failure != null) {
+                Text(
+                    failure,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (row.transcript.isNotBlank()) {
+                Text(row.transcript, style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        if (row.transcript.isNotBlank()) {
-            Text(row.transcript, style = MaterialTheme.typography.bodyMedium)
+        // The only per-recording action for now, and the one the account's own portals carry: a
+        // mark that can be taken back, because a play is a read and sometimes a play is a mistake.
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(if (row.listened) "Mark unread" else "Mark listened") },
+                onClick = {
+                    menu = false
+                    onSetListened(!row.listened)
+                },
+            )
         }
     }
 }

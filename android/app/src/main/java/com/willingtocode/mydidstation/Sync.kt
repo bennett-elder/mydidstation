@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What one tap of the load-more control would fetch. */
@@ -140,14 +141,168 @@ class Sync(
      * A cache miss is not a failure. The OS evicts this directory whenever it wants the
      * space back, so playback re-fetches rather than telling the user their copy is gone.
      */
-    suspend fun voicemailAudioFile(
-        cache: VoicemailCache,
-        mailbox: String,
-        folder: String,
-        messageNum: Int,
-    ): File = withContext(Dispatchers.IO) {
-        cache.existing(mailbox, folder, messageNum)
-            ?: cache.write(mailbox, folder, messageNum, downloadAudio(mailbox, folder, messageNum))
+    /** What a sweep of the folders concluded about one message. */
+    private sealed interface Where {
+        /** The folder that lists it, and the number it uses there. */
+        data class Listed(val folder: String, val number: Int) : Where
+
+        /** Every folder answered and none of them lists this message. */
+        data object Gone : Where
+
+        /** The folders could not be trusted to answer, so nothing is concluded. */
+        data object Unreadable : Where
+    }
+
+    /**
+     * The folder and number a live listing reports for one message.
+     *
+     * A slot number cannot identify a message. The provider reuses numbers after a deletion:
+     * measured on 2026-11-29, number 69 held a recording from the 19th at 17:12 and a new one
+     * that evening, so a number read from an older listing can name somebody else's message now.
+     * Two voicemails never share a timestamp and a caller, so date and caller are the identity
+     * and the number that comes back is used only for the call that immediately follows.
+     *
+     * Each folder is asked on its own, without dates: `folder` together with `date_from` and
+     * `date_to` answered with no rows for INBOX while `folder` alone listed 69, and the newest
+     * message was in Old rather than the INBOX the date-range listing had reported for it.
+     *
+     * An empty answer is not proof of absence. On the evening of 2026-11-29 a mailbox that held
+     * 69 messages answered `folder INBOX` with no rows at all while the API was returning `522`s
+     * and timing out, so folders that all answer empty are reported as unreadable rather than as
+     * a message that no longer exists.
+     *
+     * These three are every folder there is. No API call creates a voicemail folder and the portal
+     * offers no way to add one, checked 2026-11-29. A message moves between them on its own,
+     * `listened` through Old and `urgent` through Urgent.
+     *
+     * That is an assumption resting on the API reference and the portal rather than a fact the app
+     * verifies, so before answering that no folder has the message, the mailbox is asked which
+     * folders it has and any name not already tried is swept. The cost is one read, paid only when
+     * the three known names have already failed to carry it.
+     */
+    private suspend fun resolveVoiceMail(row: VoiceMailRow): Where {
+        val known = listOf(row.folder, "Old", "Urgent").distinct()
+        var failed = 0
+        var sawRows = false
+
+        suspend fun look(folder: String): Pair<String, Int>? {
+            val scoped = runCatching { api.voicemails(row.mailbox, folder = folder) }.getOrNull()
+            if (scoped == null) {
+                // One stalled read is enough. Asking the remaining folders would add another
+                // minute of waiting each on an API that is already not answering.
+                failed++
+                return null
+            }
+            if (scoped.isNotEmpty()) sawRows = true
+            val same = scoped.firstOrNull {
+                it.date == row.date && it.callerId == row.callerId
+            }
+            Log.i(TAG, "folder $folder lists ${scoped.size} rows, match=${same?.messageNum}")
+            return same?.let { folder to it.messageNum }
+        }
+
+        for (folder in known) {
+            look(folder)?.let { return Where.Listed(it.first, it.second) }
+            if (failed > 0) return Where.Unreadable
+        }
+
+        val more = runCatching { api.voicemailFolders(row.mailbox) }.getOrNull()
+            ?: return Where.Unreadable
+        for (folder in more.distinct() - known.toSet()) {
+            look(folder)?.let { return Where.Listed(it.first, it.second) }
+            if (failed > 0) return Where.Unreadable
+        }
+        return if (!sawRows) Where.Unreadable else Where.Gone
+    }
+
+    /**
+     * Tells the account that a recording was heard, or that it was not after all.
+     *
+     * The number the row was drawn with is never written to, not even first. A reused slot
+     * would make that a successful write against a different message, marking somebody else's
+     * recording with nothing on screen to show it, so the message is resolved by date and caller
+     * before anything is sent. A message no folder lists is reported as unmarked, not guessed.
+     *
+     * The local flag is written under the row's own key, which is what the store holds, while
+     * the account is told the key the live listing gave.
+     */
+    suspend fun markVoicemailListened(row: VoiceMailRow, listened: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val found = resolveVoiceMail(row)
+            if (found !is Where.Listed) {
+                Log.w(TAG, "cannot resolve ${row.mailbox} ${row.date}: $found")
+                return@withContext false
+            }
+            try {
+                api.markVoicemailListened(row.mailbox, found.folder, found.number, listened)
+                store.setVoicemailListened(row.mailbox, row.folder, row.messageNum, listened)
+                Log.i(TAG, "marked ${row.mailbox}/${found.folder}/${found.number} $listened")
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (already: ApiException) {
+                // The flag is a move: `listened=yes` puts the message in Old and `listened=no`
+                // puts it back in INBOX, so a message already in that folder answers
+                // `error_moving_msg` because there is nothing to move. Measured 2026-11-29 on a
+                // message in Old: the requested state already held and the write was not a
+                // failure, so the flag is recorded locally and the screen stays quiet.
+                val alreadyThere = (listened && found.folder == "Old") ||
+                    (!listened && found.folder == "INBOX")
+                if (already.status != "error_moving_msg" || !alreadyThere) {
+                    Log.w(TAG, "marking ${row.mailbox}/${found.folder} failed: ${already.status}")
+                    return@withContext false
+                }
+                store.setVoicemailListened(row.mailbox, row.folder, row.messageNum, listened)
+                Log.i(TAG, "${row.mailbox}/${found.folder} is already $listened")
+                true
+            } catch (fault: Exception) {
+                Log.w(TAG, "marking ${row.mailbox}/${found.folder} failed", fault)
+                false
+            }
+        }
+
+    /**
+     * The audio for one recording, downloaded once and kept under the message's own identity.
+     *
+     * The number a listing reports is a slot the provider reuses after a deletion, so it is
+     * resolved again against the folder immediately before the bytes are asked for. What comes
+     * back is then checked against the length the list reported, because a reused slot fetches
+     * another person's message and playing that is worse than saying nothing.
+     */
+    suspend fun voicemailAudioFile(cache: VoicemailCache, row: VoiceMailRow): File =
+        withContext(Dispatchers.IO) {
+            cache.existing(row.mailbox, row.date, row.callerId)?.let { return@withContext it }
+            // The number is resolved against the live folders before the bytes are asked for,
+            // because a slot read from an older listing can name another message now. A message
+            // the folders do not list is refused rather than fetched blind, and a mailbox that
+            // would not answer is told apart from one that answered without it.
+            val found = resolveVoiceMail(row)
+            if (found !is Where.Listed) throw IOException(
+                if (found == Where.Gone) {
+                    "this recording is not in any mailbox folder now, so its audio cannot be fetched"
+                } else {
+                    "the mailbox could not be read just now, so this recording cannot be fetched"
+                },
+            )
+            val bytes = downloadAudio(row.mailbox, found.folder, found.number)
+            val file = cache.write(row.mailbox, row.date, row.callerId, bytes)
+            val listed = secondsOf(row.duration)
+            val actual = audioDurationMs(file) / 1000
+            if (listed > 0 && actual > 0 && kotlin.math.abs(actual - listed) > 2) {
+                file.delete()
+                throw IOException(
+                    "that recording does not match its audio (listed ${row.duration}, " +
+                        "audio ${actual}s)",
+                )
+            }
+            file
+        }
+
+    /** "00:01:20" as seconds, or 0 when it is not that shape. */
+    private fun secondsOf(duration: String): Int {
+        val parts = duration.trim().split(":").mapNotNull { it.toIntOrNull() }
+        if (parts.size != 3) return 0
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
     }
 
     /**
