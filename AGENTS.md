@@ -5,8 +5,36 @@ follow. `AGENTS.md` is read automatically by Cline, Cursor, Codex and similar
 tools, and it is plain Markdown for everyone else.
 
 `notes/` holds the reasoning and is deliberately not committed:
-`notes/DECISIONS.md` (why the system is shaped this way) and `notes/STATUS.md`
-(what exists right now, verified vs assumed).
+`notes/DECISIONS.md` (why the system is shaped this way), `notes/STATUS.md`
+(what exists right now, verified vs assumed) and `notes/BACKLOG.md` (wanted
+work, and the reasoning behind what was built).
+
+## Notes
+
+Three files, three jobs, and a round that changes behavior touches them on
+purpose rather than by accident.
+
+- **`STATUS.md` is the record of state.** Anything that shipped, changed or was
+  verified belongs there, with what was actually checked said plainly against
+  what was only assumed.
+- **`DECISIONS.md` is the record of why**, one entry per decision, newest at the
+  bottom. A later round that changes a decision adds an entry rather than
+  editing the old one.
+- **`BACKLOG.md` keeps shipped sections.** When the work in a section lands, the
+  section is not deleted: its measurements and its arguments against redoing it
+  are worth keeping next to the plan they came from. What changes is its
+  **`Status:` line**, which is the first line under every heading and is never
+  inferred from prose or from a dash in the heading.
+- **A stale paragraph inside a shipped section gets a superseded pointer**, one
+  line naming the replacement and where the live behavior now lives. Do not
+  rewrite the old reasoning and do not leave the stale paragraph standing as if
+  it were still true. This is the failure this rule exists to prevent: a
+  subsection describing a library that a later commit removed, still reading as
+  current.
+
+So the correct action when shipping something that has a backlog section is:
+set its `Status:` line, leave a superseded pointer if a mechanism it describes
+was replaced, and record the shipped fact in `STATUS.md`.
 
 ## Commits
 
