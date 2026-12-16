@@ -303,4 +303,23 @@ class SettingsTest {
         assertTrue("and it has to be reversible", settings().blockScreenshots())
     }
 
+    @Test
+    fun `a dropped credential is reported until a new one is saved`() {
+        val box = FakeBox()
+        val settings = settings(box)
+        settings.save("user@example.com", "old-password")
+        assertTrue("nothing is dropped yet", !settings.credentialsDropped())
+
+        // The stored value will not open, which is the case that drops it.
+        box.corrupt = true
+        assertNull(settings.credentials())
+        assertTrue(
+            "the screen has to be able to say why it is asking again",
+            settings(box).credentialsDropped(),
+        )
+
+        box.corrupt = false
+        settings.save("user@example.com", "new-password")
+        assertTrue("a working pair clears the notice", !settings(box).credentialsDropped())
+    }
 }

@@ -33,6 +33,27 @@ internal const val VOICEMAIL_AUDIO_RETRY_MS = 200L
  */
 internal const val MAX_BODY_BACKFILL = 8
 
+/**
+ * Why a mark did or did not happen.
+ *
+ * A single "could not mark it" covered three unrelated causes: a message no folder lists, a
+ * mailbox that could not be read, and an account that refused the move. They send a person to
+ * different places, so the screen names them separately.
+ */
+enum class MarkOutcome {
+    /** The account now has the requested state, either by the write or because it already did. */
+    MARKED,
+
+    /** Every folder answered, and none of them lists this message. */
+    NOT_IN_ANY_FOLDER,
+
+    /** A folder or the folder list would not answer, so nothing can be concluded. */
+    MAILBOX_UNREADABLE,
+
+    /** The message was found and the account would not change it. */
+    REFUSED,
+}
+
 
 /**
  * Polling engine. One request per DID per window, a fixed overlap to catch late
@@ -226,18 +247,22 @@ class Sync(
      * The local flag is written under the row's own key, which is what the store holds, while
      * the account is told the key the live listing gave.
      */
-    suspend fun markVoicemailListened(row: VoiceMailRow, listened: Boolean): Boolean =
+    suspend fun markVoicemailListened(row: VoiceMailRow, listened: Boolean): MarkOutcome =
         withContext(Dispatchers.IO) {
             val found = resolveVoiceMail(row)
             if (found !is Where.Listed) {
                 Log.w(TAG, "cannot resolve ${row.mailbox} ${row.date}: $found")
-                return@withContext false
+                return@withContext if (found == Where.Gone) {
+                    MarkOutcome.NOT_IN_ANY_FOLDER
+                } else {
+                    MarkOutcome.MAILBOX_UNREADABLE
+                }
             }
             try {
                 api.markVoicemailListened(row.mailbox, found.folder, found.number, listened)
                 store.setVoicemailListened(row.mailbox, row.folder, row.messageNum, listened)
                 Log.i(TAG, "marked ${row.mailbox}/${found.folder}/${found.number} $listened")
-                true
+                MarkOutcome.MARKED
             } catch (e: CancellationException) {
                 throw e
             } catch (already: ApiException) {
@@ -250,14 +275,14 @@ class Sync(
                     (!listened && found.folder == "INBOX")
                 if (already.status != "error_moving_msg" || !alreadyThere) {
                     Log.w(TAG, "marking ${row.mailbox}/${found.folder} failed: ${already.status}")
-                    return@withContext false
+                    return@withContext MarkOutcome.REFUSED
                 }
                 store.setVoicemailListened(row.mailbox, row.folder, row.messageNum, listened)
                 Log.i(TAG, "${row.mailbox}/${found.folder} is already $listened")
-                true
+                MarkOutcome.MARKED
             } catch (fault: Exception) {
                 Log.w(TAG, "marking ${row.mailbox}/${found.folder} failed", fault)
-                false
+                MarkOutcome.REFUSED
             }
         }
 
@@ -288,7 +313,7 @@ class Sync(
             val file = cache.write(row.mailbox, row.date, row.callerId, bytes)
             val listed = secondsOf(row.duration)
             val actual = audioDurationMs(file) / 1000
-            if (listed > 0 && actual > 0 && kotlin.math.abs(actual - listed) > 2) {
+            if (!lengthAgrees(listed, actual)) {
                 file.delete()
                 throw IOException(
                     "that recording does not match its audio (listed ${row.duration}, " +

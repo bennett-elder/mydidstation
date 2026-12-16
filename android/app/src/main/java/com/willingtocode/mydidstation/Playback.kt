@@ -95,6 +95,22 @@ class VoicemailCache(private val root: File) {
 }
 
 /**
+ * Whether a download's real length agrees with the length the listing reported.
+ *
+ * Two voicemails never share a timestamp and a caller, so resolution is what protects playback;
+ * this is the last check on the bytes themselves. A length that could not be read is 0, and
+ * treating that as a mismatch would refuse a recording the platform simply failed to decode, so
+ * only two real numbers can disagree.
+ */
+internal fun lengthAgrees(listedSeconds: Int, actualSeconds: Int): Boolean {
+    if (listedSeconds <= 0 || actualSeconds <= 0) return true
+    return kotlin.math.abs(actualSeconds - listedSeconds) <= LENGTH_SLACK_SECONDS
+}
+
+/** How far the decoded length may differ from the reported one before the audio is refused. */
+internal const val LENGTH_SLACK_SECONDS = 2
+
+/**
  * How long the audio in [file] actually plays, or 0 when it cannot be read.
  *
  * Used to check a download against the length the listing reported. The provider reuses message

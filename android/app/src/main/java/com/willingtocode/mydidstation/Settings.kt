@@ -105,7 +105,12 @@ class Settings(
         // commit, not apply: a credential the user just typed should be on disk before
         // the call returns, and this runs off the main thread. apply would leave a
         // window in which a kill loses the value the user believes is saved.
-        prefs.edit().putString(KEY_CREDENTIALS, box.seal(PURPOSE, payload)).commit()
+        prefs.edit()
+            .putString(KEY_CREDENTIALS, box.seal(PURPOSE, payload))
+            // The person has just typed a working pair, so the notice about a dropped one
+            // has served its purpose.
+            .remove(KEY_CREDENTIALS_DROPPED)
+            .commit()
     }
 
     override fun credentials(): Pair<String, String>? {
@@ -128,7 +133,12 @@ class Settings(
      * call this when the box said the value itself is bad.
      */
     private fun forget(): Pair<String, String>? {
-        prefs.edit().remove(KEY_CREDENTIALS).apply()
+        prefs.edit()
+            .remove(KEY_CREDENTIALS)
+            // Recorded so the credentials screen can say why the person is being asked again,
+            // rather than looking as if the app forgot for no reason.
+            .putBoolean(KEY_CREDENTIALS_DROPPED, true)
+            .apply()
         return null
     }
 
@@ -240,6 +250,14 @@ class Settings(
         prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, block).apply()
     }
 
+    /**
+     * True when a stored credential was dropped because it could not be opened.
+     *
+     * Read once by the credentials screen so it can say why the person is being asked again,
+     * instead of looking as though the app forgot for no reason. [save] clears it.
+     */
+    fun credentialsDropped(): Boolean = prefs.getBoolean(KEY_CREDENTIALS_DROPPED, false)
+
     internal companion object {
         const val PREFS = "settings"
 
@@ -263,6 +281,7 @@ class Settings(
         private const val KEY_NOTIFY = "notify_incoming"
         private const val KEY_NOTIFY_ASKED = "notify_permission_asked"
         private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
+        private const val KEY_CREDENTIALS_DROPPED = "credentials_dropped"
 
         const val DEFAULT_ENDPOINT = "https://voip.ms/api/v1/rest.php"
         private const val DEFAULT_FOREGROUND_SECONDS = 60
