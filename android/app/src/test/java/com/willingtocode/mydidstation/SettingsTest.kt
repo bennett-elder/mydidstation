@@ -290,4 +290,17 @@ class SettingsTest {
         assertEquals("", container.settings.email())
         assertNull(container.settings.credentials())
     }
+
+    @Test
+    fun `hiding the app from screenshots is on until it is turned off`() {
+        val settings = settings()
+        assertTrue("blocking should be the default", settings.blockScreenshots())
+
+        settings.setBlockScreenshots(false)
+        assertTrue("the choice has to survive", !settings().blockScreenshots())
+
+        settings.setBlockScreenshots(true)
+        assertTrue("and it has to be reversible", settings().blockScreenshots())
+    }
+
 }

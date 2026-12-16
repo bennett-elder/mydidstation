@@ -303,6 +303,19 @@ data class Target(val did: String, val contact: String, val mailbox: String = ""
 @Composable
 fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
+    // Screen capture blocking follows a setting, so it is applied at the top rather than inside
+    // one screen. The settings screen applies a change live; this is what makes the stored value
+    // hold for texts, calls and voicemail on the next launch.
+    val windowContext = LocalContext.current
+    LaunchedEffect(windowContext) {
+        val window = windowContext.hostActivity()?.window ?: return@LaunchedEffect
+        val block = withContext(Dispatchers.IO) { container.settings.blockScreenshots() }
+        if (block) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
     // A tap on a voicemail notification lands on the mailbox, so the tab and its stack are
     // chosen as initial values rather than corrected after the first frame.
     var tab by remember {
@@ -790,12 +803,18 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
 
     /** Marks a recording heard or unheard, then re-reads the list so the marker and count move. */
     suspend fun setListened(row: VoiceMailRow, listened: Boolean) {
-        val ok = container.sync.markVoicemailListened(row, listened)
-        if (!ok) {
-            status = "could not mark it"
-            return
+        // Each failure says where to look, because they are not the same problem: one means the
+        // recording is gone, one means the mailbox would not answer, one means the account said no.
+        when (container.sync.markVoicemailListened(row, listened)) {
+            MarkOutcome.MARKED -> status = null
+            MarkOutcome.NOT_IN_ANY_FOLDER ->
+                status = "that recording is not in any mailbox folder now"
+            MarkOutcome.MAILBOX_UNREADABLE ->
+                status = "the mailbox could not be read, so nothing was marked"
+            MarkOutcome.REFUSED ->
+                status = "the account would not change that recording"
         }
-        status = null
+        if (status != null) return
         // A local re-read only. The marker and the unread count come from the store, and the
         // folder move the server makes is left to the next fetch so a row that is still playing
         // keeps its identity while it plays.
@@ -2494,12 +2513,20 @@ fun SettingsScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
 
-    // A screenshot, a screen recording or the recents card of this screen would show
-    // which account is configured. Cleared on the way out, so threads stay shareable.
-    DisposableEffect(context) {
+    // A screenshot, a screen recording or the recents card would show which account is
+    // configured and who wrote what. On unless the person turns it off, and applied live so
+    // flipping the switch is the whole action.
+    var blockShots by remember { mutableStateOf(true) }
+    DisposableEffect(blockShots, context) {
         val window = context.hostActivity()?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        if (blockShots) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        // Leaving settings does not unblock: the value applies to the rest of the app too, and
+        // the root screen re-applies it on the next launch.
+        onDispose { }
     }
     var foreground by remember { mutableStateOf(0) }
     var background by remember { mutableStateOf(BackgroundCadence.MINUTES_FLOOR) }
@@ -2520,6 +2547,7 @@ fun SettingsScreen(
                 settings.backgroundCadence().encode(),
                 settings.endpoint(),
                 settings.notificationsEnabled().toString(),
+                settings.blockScreenshots().toString(),
             )
         }
         email = snapshot[0]
@@ -2529,6 +2557,7 @@ fun SettingsScreen(
         endpoint = snapshot[3]
         activeEndpoint = snapshot[3]
         notifyOn = snapshot[4].toBoolean()
+        blockShots = snapshot[5].toBoolean()
         settingsLoaded = true
     }
     var notifyAllowed by remember {
@@ -2750,6 +2779,26 @@ fun SettingsScreen(
                     TextButton(onClick = { askToNotify() }) { Text("Allow") }
                 }
             }
+
+            HorizontalDivider()
+            Text("Screen capture", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "On by default. The app is hidden from screenshots, screen recordings and the " +
+                    "recent-apps card, which is what stops an app you have never opened from " +
+                    "capturing what is on screen. Turn it off to take a screenshot yourself, " +
+                    "and turn it back on after: while it is off, anything on screen can be " +
+                    "captured.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ChoiceRow(
+                label = "Hide the app from screenshots",
+                options = listOf("on" to 1, "off" to 0),
+                selected = if (blockShots) 1 else 0,
+                onPick = {
+                    blockShots = it == 1
+                    container.settings.setBlockScreenshots(blockShots)
+                },
+            )
 
             HorizontalDivider()
             StorageSection(container)
