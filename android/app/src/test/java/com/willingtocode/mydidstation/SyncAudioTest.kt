@@ -299,7 +299,7 @@ class SyncAudioTest {
         server.enqueue(listing(9))
         server.enqueue(MockResponse().setBody("""{"status":"success"}"""))
         val marked = sync().markVoicemailListened(recorded(7), listened = true)
-        assertTrue("the mark should succeed once the message is resolved", marked)
+        assertEquals("the mark should succeed once the message is resolved", MarkOutcome.MARKED, marked)
 
         val first = server.takeRequest().body.readUtf8()
         val second = server.takeRequest().body.readUtf8()
@@ -322,7 +322,7 @@ class SyncAudioTest {
         server.enqueue(folders("INBOX", "Old", "Urgent"))
         val marked = sync().markVoicemailListened(recorded(7), listened = true)
 
-        assertTrue("an unlisted message is reported as unmarked", !marked)
+        assertEquals("an unlisted message is reported as unmarked", MarkOutcome.NOT_IN_ANY_FOLDER, marked)
         assertEquals("three folders, the folder list, and no write at all", 4, server.requestCount)
     }
 
@@ -336,7 +336,7 @@ class SyncAudioTest {
         server.enqueue(MockResponse().setBody("""{"status":"success"}"""))
         val marked = sync().markVoicemailListened(recorded(7), listened = true)
 
-        assertTrue("a message in a fourth folder is still markable", marked)
+        assertEquals("a message in a fourth folder is still markable", MarkOutcome.MARKED, marked)
         val asked = generateSequence {
             server.takeRequest(50, java.util.concurrent.TimeUnit.MILLISECONDS)
         }.map { it.body.readUtf8() }.toList()
@@ -356,7 +356,7 @@ class SyncAudioTest {
         server.enqueue(MockResponse().setBody("""{"status":"error_moving_msg"}"""))
         val marked = sync().markVoicemailListened(recorded(7), listened = true)
 
-        assertTrue("the requested state was already true", marked)
+        assertEquals("the requested state was already true", MarkOutcome.MARKED, marked)
         val first = server.takeRequest().body.readUtf8()
         val second = server.takeRequest().body.readUtf8()
         assertTrue("INBOX should be asked first", first.contains("getVoicemailMessages"))
@@ -371,6 +371,6 @@ class SyncAudioTest {
         server.enqueue(MockResponse().setBody("""{"status":"error_moving_msg"}"""))
         val marked = sync().markVoicemailListened(recorded(7), listened = true)
 
-        assertTrue("a message left in INBOX was not moved", !marked)
+        assertEquals("a message left in INBOX was not moved", MarkOutcome.REFUSED, marked)
     }
 }

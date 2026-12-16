@@ -2538,6 +2538,9 @@ fun SettingsScreen(
     var showEndpoint by remember { mutableStateOf(false) }
     var notifyOn by remember { mutableStateOf(false) }
     var settingsLoaded by remember { mutableStateOf(false) }
+    // Set when a stored credential was dropped because it would not open, so the fields can say
+    // why the person is seeing them empty instead of appearing to have forgotten.
+    var dropped by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val settings = container.settings
         val snapshot = withContext(Dispatchers.IO) {
@@ -2548,6 +2551,7 @@ fun SettingsScreen(
                 settings.endpoint(),
                 settings.notificationsEnabled().toString(),
                 settings.blockScreenshots().toString(),
+                settings.credentialsDropped().toString(),
             )
         }
         email = snapshot[0]
@@ -2558,6 +2562,7 @@ fun SettingsScreen(
         activeEndpoint = snapshot[3]
         notifyOn = snapshot[4].toBoolean()
         blockShots = snapshot[5].toBoolean()
+        dropped = snapshot[6].toBoolean()
         settingsLoaded = true
     }
     var notifyAllowed by remember {
@@ -2818,6 +2823,13 @@ fun SettingsScreen(
             // that never changes the first thing on the screen.
             HorizontalDivider()
             Text("VoIP.ms API credentials", style = MaterialTheme.typography.titleMedium)
+            if (dropped) {
+                Text(
+                    "Saved credentials could not be read, so they were cleared. Enter them again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Text(
                 "Main Menu → SOAP & REST/JSON API. Enable the API, set an API password, " +
                     "and allow this device's IP if your account restricts it.",
