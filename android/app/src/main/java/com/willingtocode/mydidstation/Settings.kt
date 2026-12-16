@@ -227,6 +227,19 @@ class Settings(
         prefs.edit().putBoolean(KEY_NOTIFY_ASKED, true).apply()
     }
 
+    /**
+     * Whether the app hides itself from screenshots, screen recordings and the recents card.
+     *
+     * On by default: the settings screen shows which account is configured, and a message list
+     * says who wrote what. The switch exists so a person can capture a message when they want
+     * to, which is the only reason this is not simply always on.
+     */
+    fun blockScreenshots(): Boolean = prefs.getBoolean(KEY_BLOCK_SCREENSHOTS, true)
+
+    fun setBlockScreenshots(block: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, block).apply()
+    }
+
     internal companion object {
         const val PREFS = "settings"
 
@@ -249,6 +262,7 @@ class Settings(
         private const val KEY_NEXT_POLL_AT = "next_poll_at"
         private const val KEY_NOTIFY = "notify_incoming"
         private const val KEY_NOTIFY_ASKED = "notify_permission_asked"
+        private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
 
         const val DEFAULT_ENDPOINT = "https://voip.ms/api/v1/rest.php"
         private const val DEFAULT_FOREGROUND_SECONDS = 60
