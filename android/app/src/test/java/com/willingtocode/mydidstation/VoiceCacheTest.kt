@@ -77,7 +77,7 @@ class VoiceCacheTest {
         """{"status":"success","accounts":[{"id":"99785","account":"100000_VoIP","username":"VoIP","password":"voip@house"}]}"""
 
     private val didsBody =
-        """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60"}]}"""
+        """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}"""
 
     @Test
     fun `a read writes the list to disk and the next launch starts from it`() {
@@ -98,6 +98,7 @@ class VoiceCacheTest {
         assertEquals("the saved list should fill the screen", 1, second.dids.value.size)
         assertEquals("5551234567", second.dids.value.first().number)
         assertEquals("account:100000_VoIP", second.dids.value.first().routing)
+        assertEquals("the pop survives the cache", "16", second.dids.value.first().pop)
 
         // Nothing is chosen here, so starting up has nothing to restore and nothing to read.
         second.startUp()

@@ -456,6 +456,44 @@ internal fun agreementLabel(agreement: Voice.Agreement?): String = when (agreeme
     is Voice.Agreement.Unreachable -> "provider unreachable: ${agreement.why}"
 }
 
+/**
+ * What a number's own POP says against the POP the line is actually registered on.
+ *
+ * This is the whole reason the warning exists: a number whose assigned POP differs from the
+ * POP the registration landed on will not ring, however green the registration is. Both POPs
+ * are read from the provider, not guessed from a hostname, so nothing is inferred when the
+ * status check has not run yet (or did not name a POP).
+ */
+internal fun popVerdict(
+    didPop: String,
+    registeredPop: String?,
+): PopVerdict = when {
+    didPop.isBlank() || registeredPop.isNullOrBlank() -> PopVerdict.Unknown
+    didPop == registeredPop -> PopVerdict.Match
+    else -> PopVerdict.Mismatch(didPop, registeredPop)
+}
+
+internal sealed interface PopVerdict {
+    data object Unknown : PopVerdict
+    data object Match : PopVerdict
+    data class Mismatch(val didPop: String, val registeredPop: String) : PopVerdict
+}
+
+/** One line, with the warning said plainly when it applies. */
+internal fun popVerdictLabel(verdict: PopVerdict): String = when (verdict) {
+    PopVerdict.Unknown -> "POP not checked yet"
+    PopVerdict.Match -> "this number's POP matches the registration"
+    is PopVerdict.Mismatch ->
+        "POP ${verdict.registeredPop} registered, but this number enters via POP ${verdict.didPop} — incoming calls will not ring"
+}
+
+/** Red when it is a hard mismatch, amber while unknown, green on a match. */
+internal fun popVerdictColor(verdict: PopVerdict): Long = when (verdict) {
+    is PopVerdict.Mismatch -> 0xFFC62828
+    PopVerdict.Unknown -> 0xFFB26A00
+    PopVerdict.Match -> 0xFF2E7D32
+}
+
 /** Green when the provider agrees, amber while unknown, red when it does not. */
 internal fun agreementColor(agreement: Voice.Agreement?): Long = when (agreement) {
     is Voice.Agreement.Agrees -> 0xFF2E7D32
@@ -1383,9 +1421,13 @@ internal fun SettingsPage(
             // Each chosen number's own registration, in the section that already owns the
             // numbers. A second section under the same name said the same thing twice.
             val agreements by pathfinder.agreement.collectAsState()
+            val resolvedPops by pathfinder.resolvedPop.collectAsState()
             dids.filter { it.number in selected }.forEach { did ->
                 val line = lines.firstOrNull { it.account.equals(did.routedAccount, true) }
                 val verdict = did.routedAccount?.let { agreements[it.lowercase()] }
+                val popVerdict = did.routedAccount?.let {
+                    popVerdict(did.pop, resolvedPops[it.lowercase()])
+                } ?: PopVerdict.Unknown
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1409,6 +1451,11 @@ internal fun SettingsPage(
                         transport = line?.credentials?.transport.orEmpty(),
                         host = line?.credentials?.host.orEmpty(),
                     ),
+                )
+                Detail(
+                    "POP",
+                    popVerdictLabel(popVerdict),
+                    error = popVerdict is PopVerdict.Mismatch,
                 )
             }
             NumbersList(pathfinder, selected, enabled = working == null && !fetching) { next ->
@@ -1538,9 +1585,10 @@ internal fun SettingsPage(
 
             MockServerSwitch(pathfinder)
 
-            // Pinning a POP. The provider's list decides by default, but a DID carries its own
-            // POP assignment and delivery is not necessarily the same to a client registered
-            // elsewhere. Empty means automatic, which is what most accounts want.
+            // Pinning a POP. Blank means automatic, which is now this number's own POP: the
+            // hostname of the POP each chosen DID is assigned to, from the provider's list.
+            // Anything typed still wins, and the number rows below warn when the registration
+            // lands on a different POP than the number's own.
             var server by remember { mutableStateOf(settings.serverOverride) }
             OutlinedTextField(
                 value = server,
@@ -1739,6 +1787,7 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
     val lines by voice.activeLines.collectAsState()
     val dids by voice.dids.collectAsState()
     val agreements by voice.agreement.collectAsState()
+    val resolvedPops by voice.resolvedPop.collectAsState()
     // The account is read once per visit. It is a preference, not a secret, so this does not
     // touch the Keystore the way the credentials do.
     val account = remember { settings.apiEmail() }
@@ -1796,6 +1845,9 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
         for (did in chosen) {
             val line = lines.firstOrNull { it.account.equals(did.routedAccount, true) }
             val verdict = did.routedAccount?.let { agreements[it.lowercase()] }
+            val popVerdict = did.routedAccount?.let {
+                popVerdict(did.pop, resolvedPops[it.lowercase()])
+            } ?: PopVerdict.Unknown
             Detail(
                 prettyNumber(did.number),
                 lineStanding(
@@ -1809,6 +1861,11 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
                 agreementLabel(verdict),
                 error = verdict is Voice.Agreement.Disagrees ||
                     verdict is Voice.Agreement.Unreachable,
+            )
+            Detail(
+                "POP",
+                popVerdictLabel(popVerdict),
+                error = popVerdict is PopVerdict.Mismatch,
             )
         }
 

@@ -168,14 +168,22 @@ SUBS = [
     },
 ]
 
-# One POP, recommended, pointing at this machine. 10.0.2.2 is the emulator's alias for the
-# host, so a registration attempt reaches whatever is listening here rather than the vendor.
+# Two POPs, both pointing at this machine (10.0.2.2 is the emulator's alias for the host).
+# POP 1 is recommended; POP 16 is what the mock DIDs are assigned to, so the automatic server
+# resolves to it when the server field is blank. /control/register can set the registration on
+# either, which is what makes the POP-mismatch warning exercisable.
 SERVERS = [
     {
         "server_name": "Mock POP 1",
         "server_hostname": "10.0.2.2",
         "server_pop": "1",
         "server_recommended": "yes",
+    },
+    {
+        "server_name": "Mock POP 16",
+        "server_hostname": "10.0.2.2",
+        "server_pop": "16",
+        "server_recommended": "no",
     },
 ]
 
@@ -657,6 +665,9 @@ class Handler(BaseHTTPRequestHandler):
                     "register_transport": fields.get("transport", "TLS"),
                     "register_ip": fields.get("ip", "192.0.2.10"),
                     "register_port": fields.get("port", "5061"),
+                    # Default 16: the mock DIDs are assigned POP 16, so the happy path is a
+                    # match. Pass server_pop=1 to drive the mismatch warning.
+                    "server_pop": fields.get("server_pop", "16"),
                 }
                 now = dict(REGISTRATIONS[account])
             self.log_api(f"control: {account} registered {now['register_transport']}")

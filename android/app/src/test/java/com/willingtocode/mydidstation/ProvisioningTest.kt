@@ -127,6 +127,19 @@ class ProvisioningTest {
     }
 
     @Test
+    fun `the pop of a chosen number is resolved through the server list`() {
+        val servers = listOf(
+            ServerPop("Atlanta, GA", "atlanta.voip.ms", "15", recommended = false),
+            ServerPop("Houston, TX", "houston.voip.ms", "1", recommended = true),
+        )
+        // The automatic default: the number's own POP, not the recommended one.
+        assertEquals("atlanta.voip.ms", Provisioning.chooseServerForPop("15", servers))
+        // A POP the list does not know resolves to nothing, so no silent guess.
+        assertNull(Provisioning.chooseServerForPop("99", servers))
+        assertNull(Provisioning.chooseServerForPop("", servers))
+    }
+
+    @Test
     fun `the expiry is the sub-account's own, clamped to what the api accepts`() {
         assertEquals(3600, Provisioning.expires(subAccount(maxExpiry = 3600)))
         assertEquals(300, Provisioning.expires(subAccount(maxExpiry = 300)))

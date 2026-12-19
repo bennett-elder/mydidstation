@@ -80,6 +80,13 @@ data class RegistrationStatus(
     val transport: String?,
     val registerIp: String?,
     val registerPort: String?,
+    /**
+     * The POP the registration is actually held on, as `server_pop` in the registrations row.
+     *
+     * Compare it with a number's own [Did.pop] to know whether calls will ring: a registration
+     * on another POP is granted and then silent.
+     */
+    val serverPop: String? = null,
 )
 
 /**
@@ -138,6 +145,14 @@ data class Did(
     val routing: String,
     val voicemail: String,
     val dialtime: Int,
+    /**
+     * The POP the number is assigned to, as `server_pop` in `getDIDsInfo`.
+     *
+     * Delivery enters through this POP, so a client registered on another one answers the
+     * REGISTER and then never rings. This is the fact the automatic server choice and the
+     * mismatch warning are built on, not the nearest city or the recommended POP.
+     */
+    val pop: String = "",
 ) {
     /** The sub-account this DID rings, or null when it routes somewhere else. */
     val routedAccount: String?
@@ -234,6 +249,7 @@ class VoiceApi(
                 routing = row.optString("routing").trim(),
                 voicemail = row.optString("voicemail").trim(),
                 dialtime = row.optString("dialtime").trim().toIntOrNull() ?: 0,
+                pop = row.optString("pop").trim(),
             )
         }
         return out
@@ -267,6 +283,7 @@ class VoiceApi(
             transport = first?.optString("register_transport")?.trim()?.takeIf { it.isNotEmpty() },
             registerIp = first?.optString("register_ip")?.trim()?.takeIf { it.isNotEmpty() },
             registerPort = first?.optString("register_port")?.trim()?.takeIf { it.isNotEmpty() },
+            serverPop = first?.optString("server_pop")?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

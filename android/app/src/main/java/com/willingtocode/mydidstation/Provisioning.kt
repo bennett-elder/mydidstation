@@ -143,6 +143,18 @@ internal object Provisioning {
         return servers.firstOrNull()?.hostname
     }
 
+    /**
+     * The hostname of the POP a number is assigned to, when the server list knows it.
+     *
+     * This is the automatic default a person gets when they leave the server field blank:
+     * the number's own `pop` from `getDIDsInfo`, which is where its calls actually enter.
+     * A POP the list does not name resolves to nothing and the caller decides how to fall
+     * back, rather than a silent guess.
+     */
+    fun chooseServerForPop(pop: String, servers: List<ServerPop>): String? =
+        pop.trim().takeIf { it.isNotEmpty() }
+            ?.let { want -> servers.firstOrNull { it.pop == want }?.hostname }
+
     /** What the sub-account's dialing mode means for the number we send. */
     fun dialingModeLabel(value: String): String = when (value.trim()) {
         "1" -> "E164, expects a leading +"

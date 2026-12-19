@@ -90,6 +90,15 @@ class VoiceApiTest {
     }
 
     @Test
+    fun `a did carries its assigned pop`() = runBlocking {
+        reply(
+            """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}""",
+        )
+        val did = api().dids().first()
+        assertEquals("16", did.pop)
+    }
+
+    @Test
     fun `servers carry the recommended flag and the hostname`() = runBlocking {
         reply(
             """{"status":"success","servers":[{"server_name":"Houston, TX","server_hostname":"houston.voip.ms",""" +
@@ -114,6 +123,7 @@ class VoiceApiTest {
         assertEquals("atlanta.voip.ms", status.serverHostname)
         assertEquals("UDP", status.transport)
         assertEquals("59870", status.registerPort)
+        assertEquals("15", status.serverPop)
     }
 
     @Test

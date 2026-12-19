@@ -1122,6 +1122,16 @@ class Voice(
     private val _agreement = MutableStateFlow<Map<String, Agreement>>(emptyMap())
     val agreement: StateFlow<Map<String, Agreement>> = _agreement
 
+    /**
+     * The POP the provider's last status check said each account is registered on, by lower-case
+     * account name. Null means the provider either is not registered or did not name a POP.
+     *
+     * Kept beside [agreement] because it comes from the same call. It is the fact the number rows
+     * compare against each DID's own POP to warn that incoming calls will not ring.
+     */
+    private val _resolvedPop = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val resolvedPop: StateFlow<Map<String, String?>> = _resolvedPop
+
     /** Five minutes is well inside any grant, and polite to the provider's rate limit. */
     private val AGREEMENT_INTERVAL_MILLIS = 5 * 60_000L
 
@@ -1138,6 +1148,9 @@ class Voice(
         }
         _agreement.update { it + (account.lowercase() to Agreement.Checking) }
         scope.launch {
+            // The POP of the binding, captured where the status is in scope. The number rows
+            // compare this against each DID's own `pop` to say whether calls can ring.
+            var registeredPop: String? = null
             val verdict = runCatching { api.registrationStatus(account) }.fold(
                 onSuccess = { status ->
                     // The verdict, not just the duration. A check whose answer is only visible
@@ -1152,6 +1165,7 @@ class Voice(
                         },
                     )
                     if (status.registered) {
+                        registeredPop = status.serverPop
                         Agreement.Agrees(status.serverHostname, status.transport)
                     } else {
                         Agreement.Disagrees("the provider has no binding for it")
@@ -1159,6 +1173,7 @@ class Voice(
                 },
                 onFailure = { fault -> Agreement.Unreachable(describe(fault)) },
             )
+            _resolvedPop.update { it + (account.lowercase() to registeredPop) }
             _agreement.update { it + (account.lowercase() to verdict) }
         }
     }
@@ -1387,6 +1402,7 @@ class Voice(
                     routing = row.optString("routing"),
                     voicemail = row.optString("voicemail"),
                     dialtime = row.optInt("dialtime"),
+                    pop = row.optString("pop"),
                 )
             }
             if (out.isNotEmpty()) {
@@ -1465,7 +1481,8 @@ class Voice(
                     .put("description", did.description)
                     .put("routing", did.routing)
                     .put("voicemail", did.voicemail)
-                    .put("dialtime", did.dialtime),
+                    .put("dialtime", did.dialtime)
+                    .put("pop", did.pop),
             )
         }
         settings.didCache = array.toString()
@@ -1611,13 +1628,26 @@ class Voice(
                 }
                 if (subs.isEmpty()) throw SipFault("none of those sub-accounts is on the account list")
 
+                // A line registers on the POP of the number it answers; when several chosen
+                // numbers share a sub-account and disagree, there is no single right answer
+                // and the fallback below says so by prompting the caller to pick.
+                val popsByAccount = wantedPops()
+
                 val keep = mutableListOf<Line>()
                 // One servers list for the whole run: it is a slow call and it does not
                 // differ per sub-account.
                 val servers = runCatching { api.servers() }.getOrDefault(emptyList())
                 for (sub in subs) {
                     _provision.value = ProvisionState.Working("finding the SIP password")
-                    val credentials = credentialsFor(sub, servers)
+                    val accountPops = popsByAccount[sub.account.lowercase()].orEmpty()
+                    // A sub-account whose chosen numbers name a single POP registers on that
+                    // POP when no server was typed. Several POPs is the ambiguous case: the
+                    // line cannot match them all, so it is left to the old automatic fallback.
+                    val pop = accountPops.singleOrNull()
+                    if (accountPops.size > 1) {
+                        note("${sub.account}: the chosen numbers name POPs ${accountPops.joinToString(", ")}, so this line cannot match them all")
+                    }
+                    val credentials = credentialsFor(sub, servers, pop)
                     val existing = _activeLines.value.firstOrNull { it.subId == sub.id }
                     if (existing != null) {
                         // Reconciliation: only a line whose credentials actually moved is
@@ -1691,11 +1721,19 @@ class Voice(
      * Credentials for one sub-account, without disturbing the probe's prepared state.
      *
      * The password may have to be generated and written back, which is the one write with
-     * consequences outside this phone, so the value is verified before it is used. The
-     * server comes from the provider's own registration status first and from the POP it
-     * recommends second, as everywhere else.
+     * consequences outside this phone, so the value is verified before it is used.
+     *
+     * The server, when nothing was typed, is the number's own POP [popForLine] resolved
+     * through the provider's server list. That is where the calls it answers actually enter,
+     * and registering anywhere else rings nothing. When the number does not name a POP, or the
+     * list does not know it, the older fallback order applies: the provider's own registration
+     * status, then the recommended POP, then the first in the list.
      */
-    private suspend fun credentialsFor(sub: SubAccount, servers: List<ServerPop>): SipCredentials {
+    private suspend fun credentialsFor(
+        sub: SubAccount,
+        servers: List<ServerPop>,
+        popForLine: String?,
+    ): SipCredentials {
         var working = sub
         var password = sub.password
         if (password.isNullOrBlank()) {
@@ -1720,7 +1758,8 @@ class Voice(
         val status = runCatching { api.registrationStatus(working.account) }.getOrNull()
             ?: RegistrationStatus(false, null, null, null, null)
         val host = settings.serverOverride.ifBlank {
-            Provisioning.chooseServer(status, servers)
+            popForLine?.let { pop -> Provisioning.chooseServerForPop(pop, servers) }
+                ?: Provisioning.chooseServer(status, servers)
                 ?: throw SipFault("no SIP server could be found for ${sub.account}")
         }
         // The account decides this, not a toggle. A sub-account with Encrypted SIP Traffic on
@@ -1733,6 +1772,19 @@ class Voice(
         }
         return Provisioning.credentials(working, known, host, settings.portFor(tls), tls)
     }
+
+    /**
+     * The POPs the currently chosen numbers are assigned to, grouped by lower-case sub-account.
+     *
+     * This is the automatic default for the server field: each line registers on this POP,
+     * resolved through the provider's server list. Empty means no chosen number names a POP.
+     */
+    private fun wantedPops(): Map<String, Set<String>> = _dids.value
+        .filter { it.number in settings.selectedDids }
+        .mapNotNull { did -> did.routedAccount?.let { it.lowercase() to did.pop } }
+        .filter { it.second.isNotBlank() }
+        .groupBy({ it.first }, { it.second })
+        .mapValues { it.value.toSet() }
 
     /** The body of [prepare], suspend and throwing, so a caller can chain a registration. */
     private suspend fun prepareCredentials(id: String): SipCredentials {
@@ -1768,16 +1820,24 @@ class Voice(
                     .getOrNull() ?: RegistrationStatus(false, null, null, null, null)
                 val servers = runCatching { api.servers() }.getOrDefault(emptyList())
 
+                // The line answers the numbers on this sub-account; when they name a single
+                // POP that is the automatic server, resolved through the provider's list. The
+                // override, the provider's registration status, the recommended POP and the
+                // first in the list are the fallbacks in that order.
+                val accountPops = wantedPops()[sub.account.lowercase()].orEmpty()
+                val popForLine = accountPops.singleOrNull()
                 val override = settings.serverOverride
                 val source = when {
                     override.isNotBlank() -> "the server you typed"
+                    popForLine != null && servers.any { it.pop == popForLine } -> "the POP the number is assigned to"
                     status.serverHostname != null -> "the provider's registration status"
                     servers.any { it.recommended } -> "the POP the provider recommends"
                     servers.isNotEmpty() -> "the first POP the provider listed"
                     else -> "nothing: no server could be found"
                 }
                 val host = override.ifBlank {
-                    Provisioning.chooseServer(status, servers)
+                    popForLine?.let { pop -> Provisioning.chooseServerForPop(pop, servers) }
+                        ?: Provisioning.chooseServer(status, servers)
                         ?: throw SipFault("no SIP server could be found; type one above and try again")
                 }
 
