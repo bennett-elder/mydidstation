@@ -1420,6 +1420,10 @@ internal fun SettingsPage(
             }
             // Each chosen number's own registration, in the section that already owns the
             // numbers. A second section under the same name said the same thing twice.
+            // The POP row is based on the host this phone actually registered on (resolved through
+            // the provider's server list), not on the provider's own registration status, because
+            // the provider's value can name another edge host of the same POP and claim a match
+            // while the phone is somewhere else.
             val agreements by pathfinder.agreement.collectAsState()
             val resolvedPops by pathfinder.resolvedPop.collectAsState()
             dids.filter { it.number in selected }.forEach { did ->
