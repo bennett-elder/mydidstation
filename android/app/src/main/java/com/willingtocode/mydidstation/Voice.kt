@@ -266,6 +266,10 @@ class Voice(
     private val _dids = MutableStateFlow<List<Did>>(emptyList())
     val dids: StateFlow<List<Did>> = _dids
 
+    /** The POP list as the provider last reported it, for resolving a registrar host to a POP. */
+    private val _servers = MutableStateFlow<List<ServerPop>>(emptyList())
+    val servers: StateFlow<List<ServerPop>> = _servers
+
     /**
      * The numbers chosen here, as state.
      *
@@ -1123,11 +1127,13 @@ class Voice(
     val agreement: StateFlow<Map<String, Agreement>> = _agreement
 
     /**
-     * The POP the provider's last status check said each account is registered on, by lower-case
-     * account name. Null means the provider either is not registered or did not name a POP.
+     * The POP each registered line is actually on, by lower-case account name.
      *
-     * Kept beside [agreement] because it comes from the same call. It is the fact the number rows
-     * compare against each DID's own POP to warn that incoming calls will not ring.
+     * Derived from the phone's own registrar host resolved through the provider's server
+     * list, never from the provider's `server_pop`. The provider's value names the
+     * canonical host for the binding, which can be another edge hostname of the same POP
+     * (tampa1 vs tampa2); a verdict built from it could claim a match while the line was
+     * on a different host. The phone's own host is the only truthful account.
      */
     private val _resolvedPop = MutableStateFlow<Map<String, String?>>(emptyMap())
     val resolvedPop: StateFlow<Map<String, String?>> = _resolvedPop
@@ -1148,9 +1154,12 @@ class Voice(
         }
         _agreement.update { it + (account.lowercase() to Agreement.Checking) }
         scope.launch {
-            // The POP of the binding, captured where the status is in scope. The number rows
-            // compare this against each DID's own `pop` to say whether calls can ring.
-            var registeredPop: String? = null
+            // The host this phone actually registered on, from the line's own credentials. It is
+            // the only truthful ground for the capture below; the provider's `server_hostname`
+            // can be another edge host of the same POP (tampa1 vs tampa2).
+            val ourHost = _activeLines.value
+                .firstOrNull { it.account.equals(account, ignoreCase = true) }
+                ?.credentials?.host
             val verdict = runCatching { api.registrationStatus(account) }.fold(
                 onSuccess = { status ->
                     // The verdict, not just the duration. A check whose answer is only visible
@@ -1164,16 +1173,32 @@ class Voice(
                             "nothing is registered for it"
                         },
                     )
-                    if (status.registered) {
-                        registeredPop = status.serverPop
-                        Agreement.Agrees(status.serverHostname, status.transport)
-                    } else {
+                    if (!status.registered) {
                         Agreement.Disagrees("the provider has no binding for it")
+                    } else if (ourHost == null) {
+                        // No line on this phone for the account, so there is nothing of ours to
+                        // judge the provider against.
+                        Agreement.Disagrees("nothing of ours is registered for it")
+                    } else if (status.serverHostname == null) {
+                        Agreement.Agrees(null, status.transport)
+                    } else if (!status.serverHostname.equals(ourHost, ignoreCase = true)) {
+                        // The provider holds a binding, but for a different host than this phone
+                        // registered on. That is a disagreement worth saying, not an agreement:
+                        // the number rows use this to point the user at the mismatch.
+                        Agreement.Disagrees(
+                            "it sees ${status.serverHostname}, this phone is on $ourHost",
+                        )
+                    } else {
+                        // The provider's host is our host. That is agreement.
+                        Agreement.Agrees(status.serverHostname, status.transport)
                     }
                 },
                 onFailure = { fault -> Agreement.Unreachable(describe(fault)) },
             )
-            _resolvedPop.update { it + (account.lowercase() to registeredPop) }
+            // The POP this phone is actually registered on, from our own registrar host and the
+            // provider's server list. Never from the provider's `server_pop`.
+            val ourPop = ourHost?.let { host -> _servers.value.firstOrNull { it.hostname == host }?.pop }
+            _resolvedPop.update { it + (account.lowercase() to ourPop) }
             _agreement.update { it + (account.lowercase() to verdict) }
         }
     }
@@ -1637,6 +1662,8 @@ class Voice(
                 // One servers list for the whole run: it is a slow call and it does not
                 // differ per sub-account.
                 val servers = runCatching { api.servers() }.getOrDefault(emptyList())
+                // Keep the list for the POP rows, so a registrar host resolves to a POP truthfully.
+                _servers.value = servers
                 for (sub in subs) {
                     _provision.value = ProvisionState.Working("finding the SIP password")
                     val accountPops = popsByAccount[sub.account.lowercase()].orEmpty()
@@ -1819,6 +1846,8 @@ class Voice(
                     .onFailure { note("registration status unavailable: ${describe(it)}") }
                     .getOrNull() ?: RegistrationStatus(false, null, null, null, null)
                 val servers = runCatching { api.servers() }.getOrDefault(emptyList())
+                // Keep the list for the POP rows, so a registrar host resolves to a POP truthfully.
+                _servers.value = servers
 
                 // The line answers the numbers on this sub-account; when they name a single
                 // POP that is the automatic server, resolved through the provider's list. The

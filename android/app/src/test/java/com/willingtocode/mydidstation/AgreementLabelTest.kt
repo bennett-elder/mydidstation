@@ -26,6 +26,17 @@ class AgreementLabelTest {
     }
 
     @Test
+    fun a_different_host_is_a_disagreement_not_agreement() {
+        // The provider's registration status names tampa1 while this phone registered on tampa2.
+        // That must read as a disagreement, because a green "provider agrees" beside a line row
+        // that says tampa2 is exactly the false assurance the POP warning exists to prevent.
+        val text = agreementLabel(
+            Voice.Agreement.Disagrees("it sees tampa1.voip.ms, this phone is on tampa2.voip.ms"),
+        )
+        assertEquals("provider: it sees tampa1.voip.ms, this phone is on tampa2.voip.ms", text)
+    }
+
+    @Test
     fun not_asked_yet_is_not_agreement() {
         assertTrue(agreementLabel(null).contains("not asked"))
         assertTrue(agreementLabel(Voice.Agreement.Unknown).contains("not asked"))
