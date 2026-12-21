@@ -148,12 +148,10 @@ class VoiceSettings(
             prefs.edit().putBoolean(KEY_MOCK, value).apply()
             if (value) {
                 setEndpoint(MOCK_ENDPOINT)
-                serverOverride = MOCK_SIP_HOST
                 useTls = false
                 serverPort = 5060
             } else {
                 setEndpoint(DEFAULT_ENDPOINT)
-                serverOverride = ""
                 serverPort = 0
             }
         }
@@ -175,11 +173,94 @@ class VoiceSettings(
             prefs.edit().putString(KEY_ACCOUNT, value).apply()
         }
 
-    /** A server the user typed over the one the provider reported. */
-    var serverOverride: String
-        get() = prefs.getString(KEY_SERVER, "") ?: ""
+    /**
+     * The POP pinned per line (sub-account), keyed by lower-case SIP account name.
+     *
+     * A line with no pin, or an empty one, is automatic: it registers on the POP its chosen
+     * numbers are assigned to when they agree, and falls back to the old order when they do
+     * not. The value is a POP id rather than a hostname, because that is what `setDIDPOP`
+     * writes and what the server list resolves, and two POPs can share a hostname in a way
+     * two POP ids cannot.
+     */
+    var lineServerPins: Map<String, String>
+        get() {
+            val raw = prefs.getString(KEY_LINE_PINS, null) ?: return emptyMap()
+            return runCatching {
+                JSONObject(raw).let { obj ->
+                    obj.keys().asSequence().associateWith { obj.optString(it) }
+                }
+            }.getOrDefault(emptyMap())
+        }
         set(value) {
-            prefs.edit().putString(KEY_SERVER, value.trim()).apply()
+            val clean = value.filterValues { it.isBlank() || it.length <= 8 }
+            if (clean.isEmpty()) {
+                prefs.edit().remove(KEY_LINE_PINS).apply()
+            } else {
+                prefs.edit().putString(KEY_LINE_PINS, JSONObject(clean).toString()).apply()
+            }
+        }
+
+    /**
+     * Local display names for DIDs, keyed by number.
+     *
+     * These are names the app shows instead of [Did.description]. They are written only to this
+     * device and never sent to the account: renaming a number here (even from blank to something)
+     * is a privacy act, and the change stops at the phone.
+     */
+    var didLocalNames: Map<String, String>
+        get() {
+            val raw = prefs.getString(KEY_DID_NAMES, null) ?: return emptyMap()
+            return runCatching {
+                JSONObject(raw).let { obj ->
+                    obj.keys().asSequence().associateWith { obj.optString(it) }
+                }
+            }.getOrDefault(emptyMap())
+        }
+        set(value) {
+            val clean = value.filterValues { it.isNotBlank() }
+            if (clean.isEmpty()) {
+                prefs.edit().remove(KEY_DID_NAMES).apply()
+            } else {
+                prefs.edit().putString(KEY_DID_NAMES, JSONObject(clean).toString()).apply()
+            }
+        }
+
+    /**
+     * Local display names for sub-accounts, keyed by SIP account name (`100001_VoIP`).
+     *
+     * Same contract as [didLocalNames]: shown instead of [SubAccount.label] here, never written
+     * to the account.
+     */
+    var subAccountLocalNames: Map<String, String>
+        get() {
+            val raw = prefs.getString(KEY_SUB_NAMES, null) ?: return emptyMap()
+            return runCatching {
+                JSONObject(raw).let { obj ->
+                    obj.keys().asSequence().associateWith { obj.optString(it) }
+                }
+            }.getOrDefault(emptyMap())
+        }
+        set(value) {
+            val clean = value.filterValues { it.isNotBlank() }
+            if (clean.isEmpty()) {
+                prefs.edit().remove(KEY_SUB_NAMES).apply()
+            } else {
+                prefs.edit().putString(KEY_SUB_NAMES, JSONObject(clean).toString()).apply()
+            }
+        }
+
+    /**
+     * Whether the app hides numbers behind their friendly names.
+     *
+     * Wherever a DID or a caller has a local name or a provider description, this app shows
+     * that name and not the underlying number. A number with no name still shows its number,
+     * because it is the only thing that can identify it. The same resolver is where Contacts
+     * slot in later. On by default, like blocking screen capture.
+     */
+    var namesOnly: Boolean
+        get() = prefs.getBoolean(KEY_NAMES_ONLY, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_NAMES_ONLY, value).apply()
         }
 
     /**
@@ -226,20 +307,28 @@ class VoiceSettings(
         }
 
     /**
-     * The numbers the user chose to answer, by DID. Their routing decides whether a call
-     * can arrive at all, so this is the selection the product is built around.
+     * The lines this phone answers on, keyed by lower-case SIP account name.
+     *
+     * A line is a sub-account registration. Enabling a line registers that sub-account and
+     * every number routed to it rings here; disabling it releases the registration. This is
+     * the line-centric replacement for a per-number selection, because a number is not
+     * guaranteed to route to a sub-account and several numbers can share one line.
      */
-    var selectedDids: Set<String>
-        get() = prefs.getStringSet(KEY_DIDS, emptySet())?.toSet() ?: emptySet()
+    var enabledLines: Set<String>
+        get() = prefs.getStringSet(KEY_ENABLED_LINES, emptySet())?.toSet() ?: emptySet()
         set(value) {
-            prefs.edit().putStringSet(KEY_DIDS, value).apply()
+            prefs.edit().putStringSet(KEY_ENABLED_LINES, value).apply()
         }
 
-    /** True once the first-run number choice has been made, which ends onboarding. */
-    var numbersConfirmed: Boolean
-        get() = prefs.getBoolean(KEY_CONFIRMED, false)
+    /**
+     * True once the first-run line choice has been made, which ends the Calls-tab
+     * onboarding pointer. It is a gate for "has the person seen the lines page", not a
+     * claim that any line is enabled.
+     */
+    var linesConfirmed: Boolean
+        get() = prefs.getBoolean(KEY_LINES_CONFIRMED, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_CONFIRMED, value).apply()
+            prefs.edit().putBoolean(KEY_LINES_CONFIRMED, value).apply()
         }
 
     /**
@@ -287,12 +376,16 @@ class VoiceSettings(
         const val FIELD_PASSWORD = "password"
         const val KEY_ENDPOINT = "api_endpoint"
         const val KEY_ACCOUNT = "sub_account_id"
-        const val KEY_SERVER = "sip_server_override"
+        const val KEY_LINE_PINS = "line_server_pins"
+        const val KEY_DID_NAMES = "did_local_names"
+        const val KEY_SUB_NAMES = "sub_local_names"
+        const val KEY_NAMES_ONLY = "names_only"
         const val KEY_PORT = "sip_port"
         const val KEY_TLS = "sip_tls"
         const val KEY_LAST_NUMBER = "last_number"
         const val KEY_OFFER = "offer_mode"
-        const val KEY_DIDS = "selected_dids"
+        const val KEY_ENABLED_LINES = "enabled_lines"
+        const val KEY_LINES_CONFIRMED = "lines_confirmed"
         const val KEY_CHECKED_AT = "checked_at"
         const val KEY_CALLS_CHECKED_AT = "calls_checked_at"
         const val KEY_DID_CACHE = "did_cache"
@@ -304,6 +397,5 @@ class VoiceSettings(
 
         /** 10.0.2.2 is the emulator's alias for the machine running the mock. */
         const val MOCK_ENDPOINT = "http://10.0.2.2:8765/rest.php"
-        const val MOCK_SIP_HOST = "10.0.2.2"
     }
 }

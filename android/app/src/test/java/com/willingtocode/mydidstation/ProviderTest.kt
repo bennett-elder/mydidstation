@@ -24,13 +24,6 @@ class ProviderTest {
     }
 
     @Test
-    fun `a port inside the server field is found only when it is there`() {
-        assertEquals(5060, Provider.port("sip:atlanta.voip.ms:5060"))
-        assertNull(Provider.port("atlanta.voip.ms"))
-        assertNull(Provider.port("sip:atlanta.voip.ms:99999"))
-    }
-
-    @Test
     fun `a dialled number keeps its digits, and a leading plus when present`() {
         assertEquals("+15551234567", Provider.normalizeNumber("+1 (555) 123-4567"))
         assertEquals("15551234567", Provider.normalizeNumber("1.555.123.4567"))

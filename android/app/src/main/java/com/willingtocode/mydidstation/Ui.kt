@@ -341,10 +341,6 @@ fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}
             },
         )
     }
-    // Whether the Calls tab is showing the line settings rather than the history. Held here
-    // because the app's own Settings page has a button that opens it, and a tab that owned
-    // the flag would have to be told to switch before it could show the right page.
-    var callsLines by remember { mutableStateOf(false) }
     // The thread lives in the Texts stack, so the tab has to be selected as well or it
     // would open behind whichever tab was showing.
     LaunchedEffect(open) {
@@ -367,15 +363,17 @@ fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}
     LaunchedEffect(Unit) {
         val configured = withContext(Dispatchers.IO) {
             val settings = container.voice.apiSettings
-            settings.credentials() != null && settings.numbersConfirmed
+            settings.credentials() != null && settings.linesConfirmed
         }
         voiceReady = configured
         if (configured) container.voice.startUp()
     }
     // The microphone is asked for as soon as a call can arrive, not at the first outbound
     // call: an incoming call on a fresh install is the path that never reaches a screen
-    // which would ask, and it arrived with no audio in either direction.
-    MicrophonePermission(enabled = voiceReady)
+    // which would ask, and it arrived with no audio in either direction. When incoming-call
+    // notifications are off the phone does not announce calls, so the prompt is not asked
+    // either; dialing still asks at the dialer.
+    MicrophonePermission(enabled = voiceReady && container.settings.incomingCallNotificationsEnabled())
 
     Box {
         Scaffold(
@@ -484,15 +482,12 @@ fun Root(container: Container, open: Target? = null, onConsumed: () -> Unit = {}
 
                     Tab.Calls -> VoiceCallsTab(
                         voice = container.voice,
-                        showLines = callsLines,
-                        onShowLines = { callsLines = it },
                     )
 
                     Tab.Settings -> SettingsScreen(
                         container = container,
                         onShowNumbers = { tab = Tab.Texts },
                         onOpenVoice = {
-                            callsLines = true
                             tab = Tab.Calls
                         },
                     )
@@ -1221,7 +1216,7 @@ private fun OpenAttachmentRow(loaded: MediaResult.Loaded) {
  * remembered, since the OS may empty either at any time without telling us.
  */
 @Composable
-private fun StorageSection(container: Container) {
+internal fun StorageSection(container: Container) {
     val scope = rememberCoroutineScope()
     var voicemail by remember { mutableStateOf(0L to 0) }
     var attachments by remember { mutableStateOf(0L to 0) }
@@ -1583,7 +1578,10 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(row.did, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                container.voice.labelForNumber(row.did),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
                             Text(
                                 if (!row.opened) {
                                     // Nothing is fetched until you open a number,
@@ -1723,7 +1721,7 @@ fun ConversationsScreen(
                 item {
                     // The number these conversations belong to, now the bar names the app.
                     Text(
-                        did,
+                        container.voice.labelForNumber(did),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
@@ -2060,7 +2058,7 @@ fun MessagesScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 )
                 Text(
-                    "From $did",
+                    "From ${container.voice.labelForNumber(did)}",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -2407,7 +2405,7 @@ private fun rememberTimeStyle(): TimeStyle {
 /** A label and a row of mutually exclusive choices, used for the sync cadence. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChoiceRow(
+internal fun ChoiceRow(
     label: String,
     options: List<Pair<String, Int>>,
     selected: Int,
@@ -2449,7 +2447,7 @@ private fun ChoiceRow(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InfoTip(text: String) {
+internal fun InfoTip(text: String) {
     val state = rememberTooltipState(isPersistent = true)
     val scope = rememberCoroutineScope()
     TooltipBox(
@@ -2485,431 +2483,4 @@ private fun Context.hostActivity(): Activity? {
         context = next
     }
     return context as? Activity
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen(
-    container: Container,
-    onShowNumbers: () -> Unit,
-    onOpenVoice: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    // Seeded from a snapshot read off the main thread. These six values all come out of the
-    // Keystore, so initialising them during composition made the settings screen wait on
-    // hardware before it could draw a single field.
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    // Both fields hold something worth keeping off a shoulder or a screenshot, so
-    // they start hidden and each has its own reveal.
-    var revealEmail by remember { mutableStateOf(false) }
-    var revealPassword by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var found by remember { mutableStateOf<Int?>(null) }
-    // Bumped when a save makes the account name in the voice section stale.
-    var voiceRevision by remember { mutableStateOf(0) }
-    val viewFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val context = LocalContext.current
-
-    // A screenshot, a screen recording or the recents card would show which account is
-    // configured and who wrote what. On unless the person turns it off, and applied live so
-    // flipping the switch is the whole action.
-    var blockShots by remember { mutableStateOf(true) }
-    DisposableEffect(blockShots, context) {
-        val window = context.hostActivity()?.window
-        if (blockShots) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        // Leaving settings does not unblock: the value applies to the rest of the app too, and
-        // the root screen re-applies it on the next launch.
-        onDispose { }
-    }
-    var foreground by remember { mutableStateOf(0) }
-    var background by remember { mutableStateOf(BackgroundCadence.MINUTES_FLOOR) }
-    var asOftenAsAllowed by remember { mutableStateOf(false) }
-    var endpoint by remember { mutableStateOf("") }
-    // What the app is actually pointed at. It only changes when an edit is finished, so
-    // a poll cannot fire at a half-typed URL.
-    var activeEndpoint by remember { mutableStateOf("") }
-    var showEndpoint by remember { mutableStateOf(false) }
-    var notifyOn by remember { mutableStateOf(false) }
-    var settingsLoaded by remember { mutableStateOf(false) }
-    // Set when a stored credential was dropped because it would not open, so the fields can say
-    // why the person is seeing them empty instead of appearing to have forgotten.
-    var dropped by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val settings = container.settings
-        val snapshot = withContext(Dispatchers.IO) {
-            listOf(
-                settings.email(),
-                settings.foregroundSeconds().toString(),
-                settings.backgroundCadence().encode(),
-                settings.endpoint(),
-                settings.notificationsEnabled().toString(),
-                settings.blockScreenshots().toString(),
-                settings.credentialsDropped().toString(),
-            )
-        }
-        email = snapshot[0]
-        foreground = snapshot[1].toInt()
-        asOftenAsAllowed = snapshot[2] == BackgroundCadence.AsOftenAsAllowed.encode()
-        background = snapshot[2].toIntOrNull() ?: BackgroundCadence.MINUTES_FLOOR
-        endpoint = snapshot[3]
-        activeEndpoint = snapshot[3]
-        notifyOn = snapshot[4].toBoolean()
-        blockShots = snapshot[5].toBoolean()
-        dropped = snapshot[6].toBoolean()
-        settingsLoaded = true
-    }
-    var notifyAllowed by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) == PackageManager.PERMISSION_GRANTED,
-        )
-    }
-    val permission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { notifyAllowed = it }
-
-    fun askToNotify() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-
-    // When numbers turn up, hand focus to the button that goes to see them. That
-    // also drops it from the credential fields, and the keyboard closes.
-    LaunchedEffect(found) { if (found != null) viewFocus.requestFocus() }
-
-    Scaffold(contentWindowInsets = WindowInsets(0),
-        topBar = {
-            AppTopBar()
-        },
-    ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-                // Storage's inset, kept for every section: the page reads as one column with a
-                // margin wide enough that section titles and their rows line up together.
-                .padding(horizontal = 32.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                "Sync",
-                style = MaterialTheme.typography.titleMedium,
-                // Hidden on purpose: long-press to reveal the endpoint override, so
-                // this stays out of the way of ordinary use but is reachable when
-                // pointing the app at the mock server.
-                modifier = Modifier.pointerInput(Unit) {
-                    detectTapGestures(onLongPress = { showEndpoint = !showEndpoint })
-                },
-            )
-            if (showEndpoint) {
-                val focus = LocalFocusManager.current
-                // The store normalizes what it is given: it trims, and an empty or
-                // default value clears the override. Showing what is in force rather
-                // than what was typed keeps that honest.
-                fun commitEndpoint() {
-                    if (!settingsLoaded) return
-                    if (endpoint == activeEndpoint) return
-                    // The write and the read-back both go through the Keystore, so neither
-                    // belongs on the thread that is drawing the screen.
-                    val typed = endpoint
-                    scope.launch {
-                        val stored = withContext(Dispatchers.IO) {
-                            container.settings.setEndpoint(typed)
-                            container.settings.endpoint()
-                        }
-                        activeEndpoint = stored
-                        endpoint = stored
-                    }
-                }
-                // Back or leaving the screen can happen without the field losing focus
-                // first, so the edit is written on the way out too. The state below has
-                // to be the latest value, not the one from the composition that created
-                // this effect.
-                val latest = rememberUpdatedState(endpoint)
-                DisposableEffect(Unit) {
-                    onDispose { container.settings.setEndpoint(latest.value) }
-                }
-                OutlinedTextField(
-                    value = endpoint,
-                    onValueChange = { endpoint = it },
-                    label = { Text("API endpoint") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { if (!it.isFocused) commitEndpoint() },
-                )
-                Text(
-                    if (activeEndpoint == Settings.DEFAULT_ENDPOINT) "In force: VoIP.ms"
-                    else "In force: $activeEndpoint",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // Focus loss alone is not enough: tapping plain text does not take focus
-                // away from a text field, so an edit would sit uncommitted while the app
-                // kept using the old endpoint. The button is the deliberate commit.
-                TextButton(
-                    onClick = {
-                        commitEndpoint()
-                        focus.clearFocus()
-                    },
-                    enabled = endpoint != activeEndpoint,
-                ) {
-                    Text("Use this endpoint")
-                }
-                Text(
-                    "For the mock server, use http://10.0.2.2:8765/rest.php on an " +
-                        "emulator. Only a debug build talks cleartext, and only to that " +
-                        "host. Clearing the field puts it back to VoIP.ms. Credentials " +
-                        "are sent to whatever is in here, so treat it as a development " +
-                        "control.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Text(
-                "One request per number per poll.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            // Read before the row is built, because the timer is offered only when the grant
-            // exists. A disabled fourth choice with a paragraph under it read as a broken
-            // control, and a choice that is not there cannot be mistaken for one.
-            var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
-            LifecycleResumeEffect(Unit) {
-                val now = ExactAlarms.allowed(context)
-                if (now != exactAlarms) {
-                    exactAlarms = now
-                    // Taking the grant away deletes the pending exact alarm, and giving it back
-                    // does not restore it, so the clock has to be set again either way.
-                    if (asOftenAsAllowed) SyncWorker.schedule(context, rearm = true)
-                }
-                onPauseOrDispose { }
-            }
-            // The timer is the fourth choice in this row rather than a control underneath it, so
-            // it reads as another way to do the background poll and not as a separate feature.
-            val asOften = -1
-            ChoiceRow(
-                label = "While a number is open",
-                options = listOf("30 s" to 30, "60 s" to 60, "2 min" to 120, "off" to 0),
-                selected = foreground,
-                onPick = {
-                    foreground = it
-                    container.settings.setForegroundSeconds(it)
-                },
-                info = "Only the number on screen is polled, one request per tick, and only " +
-                    "while that screen is in front of you.",
-            )
-            ChoiceRow(
-                label = "In the background",
-                // Fastest first: the timer is the reason this row exists, and the intervals read
-                // as the fallbacks they are.
-                options = listOfNotNull(
-                    ("as often as allowed" to asOften).takeIf { exactAlarms },
-                    "15 min" to 15,
-                    "30 min" to 30,
-                    "60 min" to 60,
-                ),
-                selected = if (asOftenAsAllowed) asOften else background,
-                onPick = { picked ->
-                    if (picked == asOften) {
-                        asOftenAsAllowed = true
-                        container.settings.setBackgroundCadence(
-                            BackgroundCadence.AsOftenAsAllowed,
-                        )
-                    } else {
-                        asOftenAsAllowed = false
-                        background = picked
-                        container.settings.setBackgroundCadence(BackgroundCadence.Minutes(picked))
-                    }
-                    // Re-arm so a new choice applies now, not after the interval already running.
-                    SyncWorker.schedule(context, rearm = true)
-                },
-                info = "Polling tries every 9 minutes, which is the floor Android sets for alarms. " +
-                    "The 15, 30 and 60 minute choices are WorkManager jobs, and WorkManager will " +
-                    "not run one more often than every 15 minutes. Doze can still hold a wake-up " +
-                    "back, so a poll can land a quarter of an hour or more after the one before. " +
-                    "The timer needs the exact-alarm permission and uses more battery.",
-            )
-            if (!exactAlarms) {
-                Text(
-                    if (asOftenAsAllowed) {
-                        "Exact alarms were turned off, so the next poll will be deferred."
-                    } else {
-                        "As often as allowed needs Android's exact-alarm permission."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                TextButton(onClick = { ExactAlarms.openSettings(context) }) {
-                    Text("Allow exact alarms")
-                }
-            }
-
-            HorizontalDivider()
-            Text("Notifications", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "One notification per conversation, replaced as more messages arrive. " +
-                    "The thread you are reading never notifies, and opening a thread " +
-                    "clears its notification.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceRow(
-                label = "When a poll finds new messages",
-                options = listOf("on" to 1, "off" to 0),
-                selected = if (notifyOn) 1 else 0,
-                onPick = {
-                    notifyOn = it == 1
-                    container.settings.setNotificationsEnabled(notifyOn)
-                    if (notifyOn) askToNotify()
-                },
-            )
-            if (notifyOn && !notifyAllowed) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Android is blocking notifications for this app.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { askToNotify() }) { Text("Allow") }
-                }
-            }
-
-            HorizontalDivider()
-            Text("Screen capture", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "On by default. The app is hidden from screenshots, screen recordings and the " +
-                    "recent-apps card, which is what stops an app you have never opened from " +
-                    "capturing what is on screen. Turn it off to take a screenshot yourself, " +
-                    "and turn it back on after: while it is off, anything on screen can be " +
-                    "captured.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceRow(
-                label = "Hide the app from screenshots",
-                options = listOf("on" to 1, "off" to 0),
-                selected = if (blockShots) 1 else 0,
-                onPick = {
-                    blockShots = it == 1
-                    container.settings.setBlockScreenshots(blockShots)
-                },
-            )
-
-            HorizontalDivider()
-            StorageSection(container)
-
-            // Calls after the sections that change often, and credentials after calls: the
-            // bottom of this page is the once-only setup. The status is the same one the
-            // Calls tab shows, so the two pages cannot disagree.
-            HorizontalDivider()
-            // Keyed so saving a new account recomposes the section instead of leaving it
-            // with the previous account's name until the tab is reopened.
-            key(voiceRevision) {
-                VoiceSection(container, onOpenVoice, flat = true)
-            }
-
-            // Last on purpose. Credentials are entered once and then left alone, while everything
-            // above is something a person adjusts. This sat at the top, which made the one section
-            // that never changes the first thing on the screen.
-            HorizontalDivider()
-            Text("VoIP.ms API credentials", style = MaterialTheme.typography.titleMedium)
-            if (dropped) {
-                Text(
-                    "Saved credentials could not be read, so they were cleared. Enter them again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Text(
-                "Main Menu → SOAP & REST/JSON API. Enable the API, set an API password, " +
-                    "and allow this device's IP if your account restricts it.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("API username (email)") },
-                singleLine = true,
-                visualTransformation = if (revealEmail) VisualTransformation.None
-                else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                trailingIcon = {
-                    TextButton(onClick = { revealEmail = !revealEmail }) {
-                        Text(if (revealEmail) "Hide" else "Show")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("API password") },
-                singleLine = true,
-                visualTransformation = if (revealPassword) VisualTransformation.None
-                else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    TextButton(onClick = { revealPassword = !revealPassword }) {
-                        Text(if (revealPassword) "Hide" else "Show")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                enabled = email.isNotBlank() && password.isNotBlank() && !busy,
-                onClick = {
-                    scope.launch {
-                        busy = true
-                        status = null
-                        found = null
-                        try {
-                            // commit() writes synchronously, so it belongs off the main
-                            // thread. Sealing can fail when the device has no usable
-                            // Keystore, so this shares the try with the network call.
-                            withContext(Dispatchers.IO) {
-                                container.settings.save(email, password)
-                                // The call side reads the same account. When numbers were
-                                // already chosen for calls, saving the credentials is what
-                                // brings the lines back without opening the Calls tab.
-                                if (container.voice.apiSettings.numbersConfirmed) {
-                                    container.voice.startUp()
-                                }
-                            }
-                            val count = container.sync.discoverDids()
-                            found = count
-                            // The voice section read the account name once. A new account
-                            // is exactly when that read is stale.
-                            voiceRevision++
-                            status = if (count == 1) "Found 1 number." else "Found $count numbers."
-                            keyboard?.hide()
-                        } catch (e: Exception) {
-                            status = e.message ?: "could not reach VoIP.ms"
-                        }
-                        busy = false
-                    }
-                },
-            ) {
-                Text(if (busy) "Checking…" else "Save and find numbers")
-            }
-            status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            found?.let { count ->
-                Button(
-                    onClick = onShowNumbers,
-                    modifier = Modifier.focusRequester(viewFocus),
-                ) {
-                    Text(if (count == 1) "View the number" else "View $count numbers")
-                }
-            }
-        }
-    }
 }

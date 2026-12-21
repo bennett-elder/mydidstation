@@ -103,7 +103,7 @@ class AndroidNotifier(private val context: Context) : Notifier {
             return
         }
         if (!Settings(context).notificationsEnabled()) {
-            Log.i(TAG, "not posting $contact on $did: notifications are turned off")
+            Log.i(TAG, "not posting $contact on $did: text notifications are turned off")
             return
         }
         if (!manager.areNotificationsEnabled()) {
@@ -164,7 +164,7 @@ class AndroidNotifier(private val context: Context) : Notifier {
      */
     override fun newVoicemail(mailbox: String, name: String, count: Int) {
         if (VisibleMailbox.key == mailbox) return
-        if (!Settings(context).notificationsEnabled()) return
+        if (!Settings(context).voicemailNotificationsEnabled()) return
         if (!manager.areNotificationsEnabled()) return
         ensureChannel()
 

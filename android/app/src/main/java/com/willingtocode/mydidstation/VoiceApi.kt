@@ -294,6 +294,30 @@ class VoiceApi(
     }
 
     /**
+     * Moves a number to another POP, so its incoming calls land on the edge we register on.
+     *
+     * This is the write that makes the warning actionable: instead of telling the user the
+     * number's POP and the registrar disagree, the app can move the number to follow the
+     * line. It is deliberately scoped to the one field the UI owns.
+     */
+    suspend fun setDidPop(did: String, pop: String): Boolean {
+        val json = callWith(writes, "setDIDPOP", "did" to did, "pop" to pop)
+        return json.optString("status") == "success"
+    }
+
+    /**
+     * Moves a number to another destination: a line (`account:<sub-account>`), a voicemail
+     * (`vm:<mailbox>`), or another documented target.
+     *
+     * The provider's `routing` field decides where a call to this DID goes. Writing it from
+     * the Numbers page is how a number is pointed at a line or a mailbox without the portal.
+     */
+    suspend fun setDidRouting(did: String, routing: String): Boolean {
+        val json = callWith(writes, "setDIDRouting", "did" to did, "routing" to routing)
+        return json.optString("status") == "success"
+    }
+
+    /**
      * Today's calls, including failed ones, from `getCDR`.
      *
      * Asked with every disposition enabled because the calls this app makes are usually

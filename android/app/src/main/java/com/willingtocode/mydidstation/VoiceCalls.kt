@@ -1,6 +1,5 @@
 package com.willingtocode.mydidstation
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +9,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
@@ -35,11 +34,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun VoiceCallsTab(
     voice: Voice,
-    showLines: Boolean,
-    onShowLines: (Boolean) -> Unit,
 ) {
     var hasCredentials by remember { mutableStateOf(voice.apiSettings.credentials() != null) }
-    var confirmed by remember { mutableStateOf(voice.apiSettings.numbersConfirmed) }
+    var confirmed by remember { mutableStateOf(voice.apiSettings.linesConfirmed) }
     var dialNumber by remember { mutableStateOf(voice.apiSettings.lastNumber) }
     var dialDid by remember { mutableStateOf<String?>(null) }
     var dialOpen by remember { mutableStateOf(false) }
@@ -55,13 +52,12 @@ internal fun VoiceCallsTab(
     // already knows instead of waiting on the provider.
     LaunchedEffect(hasCredentials) { if (hasCredentials) voice.startUp() }
 
-    // The line settings are a page of this tab, so Back returns to the call list rather than
-    // leaving the app. The app's other stacks behave the same way.
-    BackHandler(enabled = showLines) { onShowLines(false) }
-
     // Setup just finished, so a call can arrive from now on. Ask for the microphone here as
-    // well as at launch: the launch ask cannot happen before numbers have been chosen.
-    MicrophonePermission(enabled = confirmed)
+    // well as at launch: the launch ask cannot happen before numbers have been chosen. When
+    // incoming-call notifications are off the phone does not announce calls, so the prompt is
+    // not asked; dialing still asks at the dialer.
+    val context = LocalContext.current
+    MicrophonePermission(enabled = confirmed && Settings(context).incomingCallNotificationsEnabled())
 
     // No Scaffold here. The app's own Scaffold already reserves the room for the bottom bar
     // and the system bars, and a second one inside it applied the navigation-bar inset again:
@@ -70,21 +66,10 @@ internal fun VoiceCallsTab(
     // instead of cropping it.
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            AppTopBar {
-                if (hasCredentials && confirmed) {
-                    TextButton(onClick = { onShowLines(!showLines) }) {
-                        Text(if (showLines) "Done" else "Lines")
-                    }
-                }
-            }
+            AppTopBar { }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     !hasCredentials -> ConnectPage(voice) { hasCredentials = true }
-                    showLines -> SettingsPage(
-                        pathfinder = voice,
-                        onSignOut = { hasCredentials = false; onShowLines(false) },
-                        onReset = { confirmed = false; onShowLines(false) },
-                    )
                     !confirmed -> OnboardingScreen(voice) { confirmed = true }
                     else -> HistoryPage(
                         pathfinder = voice,
@@ -98,9 +83,7 @@ internal fun VoiceCallsTab(
                 }
             }
         }
-        // Only over the list. On the lines page it covered the controls at the end of the
-        // settings, which is the one place a floating button has no business.
-        if (hasCredentials && confirmed && !showLines) {
+        if (hasCredentials && confirmed) {
             FloatingActionButton(
                 onClick = { dialOpen = true },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
@@ -160,6 +143,7 @@ internal fun VoiceCallOverlay(voice: Voice) {
         ring != null -> Surface(Modifier.fillMaxSize()) {
             IncomingScreen(
                 call = ring,
+                label = { voice.labelForNumber(it) },
                 onAnswer = { voice.answerIncoming() },
                 onDecline = { voice.declineIncoming() },
             )
@@ -171,6 +155,7 @@ internal fun VoiceCallOverlay(voice: Voice) {
                     state = live,
                     muted = muted,
                     stats = stats,
+                    label = { voice.labelForNumber(it) },
                     onMuted = { voice.setMuted(it) },
                     onSpeaker = { voice.setSpeaker(it) },
                     onHangUp = { voice.hangUp() },

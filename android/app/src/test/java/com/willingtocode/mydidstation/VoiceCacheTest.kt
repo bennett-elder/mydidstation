@@ -79,9 +79,13 @@ class VoiceCacheTest {
     private val didsBody =
         """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}"""
 
+    private val serversBody =
+        """{"status":"success","servers":[{"server_name":"Mock POP 1","server_hostname":"10.0.2.2","server_pop":"1","server_recommended":"yes"},{"server_name":"Mock POP 16","server_hostname":"10.0.2.2","server_pop":"16","server_recommended":"no"}]}"""
+
     @Test
     fun `a read writes the list to disk and the next launch starts from it`() {
         reply(accountsBody)
+        reply(serversBody)
         reply(didsBody)
 
         val first = Voice(app, settings)
@@ -109,6 +113,7 @@ class VoiceCacheTest {
     @Test
     fun `a saved list is what the launch path uses instead of reading again`() {
         reply(accountsBody)
+        reply(serversBody)
         reply(didsBody)
 
         val first = Voice(app, settings)

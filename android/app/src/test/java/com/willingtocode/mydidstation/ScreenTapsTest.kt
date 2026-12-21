@@ -158,8 +158,10 @@ class ScreenTapsTest {
             MyDidStationTheme { DidListScreen(container, onOpen = { opened = it }) }
         }
 
-        waitForText(did)
-        compose.onNodeWithText(did).performClick()
+        // With names only on by default and no local name set, the row shows the pretty
+        // number rather than the raw DID. The tap still resolves to the raw DID.
+        waitForText("(555) 123-4567")
+        compose.onNodeWithText("(555) 123-4567").performClick()
 
         assertEquals(did, opened)
     }
@@ -409,12 +411,14 @@ class ScreenTapsTest {
     fun `the info icon explains the background choices`() {
         // The detail behind the (i): the row shows four choices and nothing else, so the reason
         // those two mechanisms exist has to be reachable from the icon and nowhere else. Second
-        // icon, because the foreground row has one first.
+        // icon, because the foreground row has one first. The cadence lives on the Wakefulness
+        // page, so the menu opens it first.
         val container = configured()
         compose.setContent {
             MyDidStationTheme { SettingsScreen(container, onShowNumbers = {}, onOpenVoice = {}) }
         }
 
+        compose.onNodeWithText("Wakefulness and traffic").performClick()
         compose.onAllNodesWithContentDescription("About this setting")[1].performScrollTo()
             .performClick()
 
@@ -428,17 +432,16 @@ class ScreenTapsTest {
     fun `saving credentials writes them where the API reads them`() {
         // The screen's whole job. The two fields are the only text inputs on it, so they are
         // addressed in order: that keeps this from depending on how the labels are worded.
-        // Scrolled to first, because the credentials belong at the bottom of the page now: they
-        // are entered once and then left alone.
+        // They render on the Account settings page.
         val container = container()
         compose.setContent {
-            MyDidStationTheme { SettingsScreen(container, onShowNumbers = {}, onOpenVoice = {}) }
+            MyDidStationTheme { AccountSection(container, onShowNumbers = {}) }
         }
 
         val fields = compose.onAllNodes(hasSetTextAction())
-        fields[0].performScrollTo().performTextInput("user@example.com")
-        fields[1].performScrollTo().performTextInput("secret")
-        compose.onNodeWithText("Save and find numbers").performScrollTo().performClick()
+        fields[0].performTextInput("user@example.com")
+        fields[1].performTextInput("secret")
+        compose.onNodeWithText("Save and find numbers").performClick()
 
         compose.waitUntil(timeoutMillis = PATIENCE_MS) { container.settings.credentials() != null }
         assertEquals("user@example.com" to "secret", container.settings.credentials())
@@ -448,17 +451,17 @@ class ScreenTapsTest {
     fun `settings names the call account, which is the one texts use`() {
         // The merge's contract on this page: one account for texts and calls, so the calls
         // section names the account it is signed in to instead of asking for it again. With
-        // no numbers chosen it says that, rather than claiming a line is answering.
+        // no numbers chosen it says that, rather than claiming a line is answering. The voice
+        // status renders inside the Phone Numbers settings page.
         val container = configured()
         compose.setContent {
             MyDidStationTheme {
-                SettingsScreen(container, onShowNumbers = {}, onOpenVoice = {})
+                VoiceSection(container, onOpenVoice = {}, flat = true)
             }
         }
 
         compose.onNodeWithText("Voice calls").assertExists()
-        compose.onNodeWithText("none chosen yet").assertExists()
-        compose.onNodeWithText("Lines and registration").assertExists()
+        compose.onNodeWithText("no line enabled yet").assertExists()
     }
 
     @Test

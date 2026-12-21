@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import android.os.Build
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -35,12 +36,14 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -182,7 +185,7 @@ internal fun ConnectPage(pathfinder: Voice, onConnected: () -> Unit) {
 }
 
 /** (123) 456-7890, from whatever the API reports. */
-private fun prettyNumber(raw: String): String = when {
+internal fun prettyNumber(raw: String): String = when {
     raw.length == 11 && raw.startsWith("1") ->
         "(${raw.substring(1, 4)}) ${raw.substring(4, 7)}-${raw.substring(7)}"
     raw.length == 10 -> "(${raw.substring(0, 3)}) ${raw.substring(3, 6)}-${raw.substring(6)}"
@@ -190,136 +193,14 @@ private fun prettyNumber(raw: String): String = when {
 }
 
 /**
- * Where a number actually goes, in words a person can act on. Internal identifiers do not
- * appear here: a sub-account name like `100000_XYZ` reads as a fault, not as an answer.
- */
-private fun routingLabel(did: Did): String = when {
-    did.routedAccount != null -> "Answers on this phone"
-    did.routing.startsWith("vm:") -> "Goes to voicemail"
-    did.routing.startsWith("fwd:") -> "Forwards to ${prettyNumber(did.routing.removePrefix("fwd:"))}"
-    did.routing.startsWith("sys:") -> "Answered automatically"
-    did.routing.isBlank() -> "No routing set"
-    else -> "Routed elsewhere"
-}
-
-/** A line's state, in the few words a list row can carry. */
-private fun lineLabel(state: LineState?): String? = when (state) {
-    null -> null
-    LineState.Idle -> "idle"
-    is LineState.Preparing -> state.step
-    // No grant in seconds. The row above the list already says what is left of it in words
-    // ("renews in 59 min"), and the same fact twice in two units reads as two facts.
-    is LineState.Registered -> "registered"
-    is LineState.Failed -> state.reason
-    LineState.Stopped -> "stopped"
-}
-
-/** The one list that matters, shared by onboarding and by Settings. */
-@Composable
-private fun NumbersList(
-    pathfinder: Voice,
-    selected: Set<String>,
-    enabled: Boolean = true,
-    onChange: (Set<String>) -> Unit,
-) {
-    val dids by pathfinder.dids.collectAsState()
-    val lines by pathfinder.activeLines.collectAsState()
-    val fetching by pathfinder.fetching.collectAsState()
-    val fetchError by pathfinder.fetchError.collectAsState()
-
-    fetchError?.let {
-        Text(
-            "Could not read the account: $it",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-    for (did in dids) {
-        val canRing = did.routedAccount != null
-        val lineState = lines.firstOrNull { it.account.equals(did.routedAccount, true) }
-            ?.state?.collectAsState()?.value
-        Card(
-            onClick = {
-                if (enabled && canRing) {
-                    onChange(
-                        if (selected.contains(did.number)) {
-                            selected - did.number
-                        } else {
-                            selected + did.number
-                        },
-                    )
-                }
-            },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = selected.contains(did.number),
-                    enabled = enabled && canRing,
-                    onCheckedChange = { on ->
-                        if (canRing) {
-                            onChange(if (on) selected + did.number else selected - did.number)
-                        }
-                    },
-                )
-                Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
-                    Text(prettyNumber(did.number), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        listOfNotNull(
-                            routingLabel(did),
-                            lineLabel(lineState),
-                            did.description.ifBlank { null },
-                        ).joinToString(" \u00b7 "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = when {
-                            !canRing || lineState is LineState.Failed ->
-                                MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-            }
-        }
-    }
-    if (dids.isEmpty() && !fetching && fetchError == null) {
-        Text(
-            "This account has no numbers.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
- * The one-time setup, full screen, with no tabs. It is a decision, not a destination: make
- * it and the app is a phone. Afterwards the same list lives in Settings for adjustments.
+ * The one-time setup, full screen, with no tabs. It is a thin pointer now: calls are
+ * turned on per line in Settings → Lines, so this screen says that and sends the person
+ * there. Nothing is chosen here, because a number is not guaranteed to route to a
+ * sub-account and several numbers can share one line — the line is the unit of choice.
  */
 @Composable
 internal fun OnboardingScreen(pathfinder: Voice, onFinished: () -> Unit) {
-    val provision by pathfinder.provision.collectAsState()
-    val lines by pathfinder.activeLines.collectAsState()
     val settings = pathfinder.apiSettings
-    var selected by remember { mutableStateOf(settings.selectedDids) }
-    val fetchError by pathfinder.fetchError.collectAsState()
-    val fetching by pathfinder.fetching.collectAsState()
-    val working = provision as? ProvisionState.Working
-    val failed = provision as? ProvisionState.Failed
-
-    // Registering is the finish line: once every chosen line is up, the setup is over and
-    // this screen is never seen again unless Settings is reset.
-    val allUp = lines.isNotEmpty() && lines.all {
-        it.state.collectAsState().value is LineState.Registered
-    }
-    LaunchedEffect(allUp) {
-        if (allUp) {
-            settings.numbersConfirmed = true
-            onFinished()
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -329,67 +210,21 @@ internal fun OnboardingScreen(pathfinder: Voice, onFinished: () -> Unit) {
             .padding(top = 32.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Which numbers answer here?", style = MaterialTheme.typography.headlineMedium)
+        Text("Calls are turned on per line", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Choose the numbers this phone should pick up. You can change them later from " +
-                "Lines, on this screen.",
+            "A line is a sub-account registration, and enabling one makes every number " +
+                "routed to it ring here. Turn lines on from Settings → Lines. This phone " +
+                "answers nothing until a line is enabled.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(
-            "Numbers routed somewhere else are shown, but cannot be chosen until the " +
-                "routing changes in the VoIP.ms portal.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { pathfinder.refreshAccount() }, enabled = working == null && !fetching) { Text("Reload") }
-            TextButton(
-                onClick = {
-                    val all = pathfinder.dids.value
-                        .filter { it.routedAccount != null }
-                        .map { it.number }
-                        .toSet()
-                    selected = all
-                    pathfinder.selectDids(all)
-                    pathfinder.answerOnSelected()
-                },
-                enabled = working == null && !fetching,
-            ) { Text("Select all") }
-        }
-        NumbersList(pathfinder, selected, enabled = working == null && !fetching) { next ->
-            selected = next
-            pathfinder.selectDids(next)
-        }
-        if (working != null || fetching) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(
-                (working?.let { "${it.step}… " } ?: "Reading your numbers… ") +
-                    "Each step asks the provider for something, so allow up to a minute.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        // The technical reason goes to the log. A person needs to know what to do next.
-        fetchError?.let {
-            Text(
-                "Could not read the account. Press Reload to try again.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        failed?.let {
-            Text(
-                "Could not set this up: ${it.reason}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
         Button(
-            onClick = { pathfinder.answerOnSelected() },
-            enabled = selected.isNotEmpty() && working == null && !fetching,
+            onClick = {
+                settings.linesConfirmed = true
+                onFinished()
+            },
             modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("Start answering") }
+        ) { Text("Choose lines") }
     }
 }
 
@@ -570,17 +405,17 @@ internal fun HistoryPage(
     val accountOf = remember(dids, fromDid) {
         fromDid?.let { chosen -> dids.firstOrNull { it.number == chosen }?.routedAccount }
     }
-    // The numbers chosen here, and nothing else. A record is this phone's history when it
+    // The numbers on enabled lines, and nothing else. A record is this phone's history when it
     // names one of them. The account a record mentions is not evidence about which line a
     // call used: an account covers every line under it, and trusting it kept a dropped
     // line's calls on screen.
-    val selectedNumbers by pathfinder.selectedDids.collectAsState()
+    val answeredNumbers by pathfinder.answeredNumbers.collectAsState()
     // Rows on this phone at all, before the line filter. Kept apart from [shown] so a line
     // filter that hides everything can say how much it hid instead of claiming there were no
     // calls, which is what made a day of test calls look like an empty history.
-    val rows = remember(calls.records, selectedNumbers) {
+    val rows = remember(calls.records, answeredNumbers) {
         collapseLegs(calls.records).filter { row ->
-            mentionsOurNumber(row.numbers, selectedNumbers)
+            mentionsOurNumber(row.numbers, answeredNumbers)
         }
     }
     val shown = remember(rows, accountOf) {
@@ -667,6 +502,7 @@ internal fun HistoryPage(
                 options = listOf(null) + filterDids,
                 selected = fromDid,
                 onSelect = { fromDid = it },
+                format = { pathfinder.labelForNumber(it) },
             )
             when {
                 calls.loading && calls.records.isEmpty() -> {
@@ -682,8 +518,8 @@ internal fun HistoryPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
-                selectedNumbers.isEmpty() -> Text(
-                    "No number is set up on this phone yet, so there are no calls to show.",
+                answeredNumbers.isEmpty() -> Text(
+                    "No line is enabled on this phone yet, so there are no calls to show.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -718,7 +554,7 @@ internal fun HistoryPage(
                     // 205" is a limit the person did not ask for. The rows are cheap enough,
                     // and a lazy list is the proper answer when this screen is rebuilt.
                     for (call in shown) {
-                        CallRow(call) { onUseInDialer(call.destination, call.numbers) }
+                        CallRow(call, { pathfinder.labelForNumber(it) }) { onUseInDialer(call.destination, call.numbers) }
                     }
                     if (shown.isEmpty()) {
                         val hidden = rows.size
@@ -868,7 +704,7 @@ internal fun collapseLegs(records: List<CallRecord>): List<CallRowModel> {
 
 /** One call: who, when, which way, what the provider decided, and how long it lasted. */
 @Composable
-private fun CallRow(call: CallRowModel, onClick: () -> Unit) {
+private fun CallRow(call: CallRowModel, label: (String) -> String, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -882,8 +718,7 @@ private fun CallRow(call: CallRowModel, onClick: () -> Unit) {
             Text(
                 // A record with no caller id is not a call from our own number, and it should
                 // not look like one.
-                if (call.destination.isBlank()) "Unknown caller"
-                else prettyNumber(call.destination),
+                if (call.destination.isBlank()) "Unknown caller" else label(call.destination),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(callLength(call.seconds), style = MaterialTheme.typography.bodySmall)
@@ -955,6 +790,8 @@ private fun NumberPicker(
     onSelect: (String?) -> Unit,
     /** What nothing selected is called here. "All numbers" belongs to the history filter. */
     emptyLabel: String = "All numbers",
+    /** Renders each option, so a number can be shown under its name when names only is on. */
+    format: (String) -> String = { prettyNumber(it) },
 ) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
@@ -963,7 +800,7 @@ private fun NumberPicker(
         modifier = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
-            value = selected?.let(::prettyNumber) ?: emptyLabel,
+            value = selected?.let { format(it) } ?: emptyLabel,
             onValueChange = {},
             readOnly = true,
             singleLine = true,
@@ -976,9 +813,73 @@ private fun NumberPicker(
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             for (option in options) {
                 DropdownMenuItem(
-                    text = { Text(option?.let(::prettyNumber) ?: emptyLabel) },
+                    text = { Text(option?.let { format(it) } ?: emptyLabel) },
                     onClick = {
                         onSelect(option)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The per-number POP picker on the Lines page.
+ *
+ * A number's calls enter at the POP it is assigned, and the phone registers on the edge it
+ * answers on; when they disagree, nothing rings. This is the control for that: choose the
+ * POP a number should be served from. "Automatic" is the number's own assigned POP, which is
+ * what most numbers want. The value travels as a POP id, not a hostname, because that is the
+ * stable handle `setDIDPOP` writes and the server list resolves.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ServerPicker(
+    servers: List<ServerPop>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    enabled: Boolean,
+    /** Whether "Automatic" is offered as a blank option. False for a required assignment. */
+    allowAutomatic: Boolean = true,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selected.takeIf { it.isNotBlank() }?.let { pop ->
+                servers.firstOrNull { it.pop == pop }?.let { server ->
+                    listOfNotNull(server.name, server.hostname).joinToString(" · ")
+                } ?: "POP $pop"
+            } ?: if (allowAutomatic) "Automatic (the number's own POP)" else "None yet",
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            label = { Text("POP server") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            enabled = enabled,
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (allowAutomatic) {
+                DropdownMenuItem(
+                    text = { Text("Automatic (the number's own POP)") },
+                    onClick = {
+                        onSelect("")
+                        expanded = false
+                    },
+                )
+            }
+            for (server in servers) {
+                DropdownMenuItem(
+                    text = { Text(listOfNotNull(server.name, server.hostname).joinToString(" · ")) },
+                    onClick = {
+                        onSelect(server.pop)
                         expanded = false
                     },
                 )
@@ -999,6 +900,7 @@ internal fun CallScreen(
     state: PathState,
     muted: Boolean,
     stats: MediaStats,
+    label: (String) -> String = { prettyNumber(it) },
     onMuted: (Boolean) -> Unit,
     onSpeaker: (Boolean) -> Unit,
     onHangUp: () -> Unit,
@@ -1027,7 +929,7 @@ internal fun CallScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("Call", style = MaterialTheme.typography.headlineSmall)
-        Text(prettyNumber(number), style = MaterialTheme.typography.headlineMedium)
+        Text(label(number), style = MaterialTheme.typography.headlineMedium)
         Text(
             when (val current = state) {
                 is PathState.Connected -> callLength(elapsed.toInt()) + " · " +
@@ -1181,6 +1083,7 @@ internal fun DialDialog(
                         onSelect = onFromDid,
                         // A call leaves from one number, never from all of them.
                         emptyLabel = "Choose a number",
+                        format = { pathfinder.labelForNumber(it) },
                     )
                 }
                 if (needsChoice) {
@@ -1228,6 +1131,7 @@ internal fun DialDialog(
 @Composable
 internal fun IncomingScreen(
     call: Voice.Incoming,
+    label: (String) -> String = { prettyNumber(it) },
     onAnswer: () -> Unit,
     onDecline: () -> Unit,
 ) {
@@ -1238,11 +1142,11 @@ internal fun IncomingScreen(
     ) {
         Text("Incoming call", style = MaterialTheme.typography.titleMedium)
         Text(
-            if (call.caller.isBlank()) "Unknown caller" else prettyNumber(call.caller),
+            if (call.caller.isBlank()) "Unknown caller" else label(call.caller),
             style = MaterialTheme.typography.headlineMedium,
         )
         Text(
-            "on ${prettyNumber(call.did)}",
+            "on ${label(call.did)}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1319,234 +1223,147 @@ internal fun LoadingDialog(title: String, detail: String) {
 }
 
 /**
- * Only the settings a person needs, in the order they need them. Everything the probe used
- * to answer questions sits behind Diagnostics rather than in the way.
+ * The Log and POP server sections, without a page heading or scroll of its own.
+ *
+ * Used by the Settings tab's Lines page. Battery and the refresh alarms are wakefulness
+ * settings and live on the Wakefulness and traffic page instead.
  */
 @Composable
-internal fun SettingsPage(
-    pathfinder: Voice,
-    onSignOut: () -> Unit,
-    onReset: () -> Unit,
-) {
+internal fun LinesContent(pathfinder: Voice) {
     val settings = pathfinder.apiSettings
-    // The standing line and the per-number rows both read these.
-    val readiness by pathfinder.readiness.collectAsState()
-    val live by pathfinder.callState.collectAsState()
-    val starting by pathfinder.starting.collectAsState()
     val provision by pathfinder.provision.collectAsState()
-    val lines by pathfinder.activeLines.collectAsState()
     val dids by pathfinder.dids.collectAsState()
-    val checkedAt by pathfinder.checkedAt.collectAsState()
-    var selected by remember { mutableStateOf(settings.selectedDids) }
+    val accounts by pathfinder.accounts.collectAsState()
+    val localNames by pathfinder.subAccountLocalNames.collectAsState()
+    val servers by pathfinder.servers.collectAsState()
+    val resolved by pathfinder.resolvedPop.collectAsState()
+    val enabledLines by pathfinder.enabledLines.collectAsState()
     val working = provision as? ProvisionState.Working
-    val failed = provision as? ProvisionState.Failed
-    val fetching by pathfinder.fetching.collectAsState()
-    val context = LocalContext.current
 
-    Column(
-        // The page owns its scroll because the tab container no longer scrolls it: without
-        // this the account, log and battery sections at the end were unreachable, and the
-        // end of the card was cropped by a strip of page background.
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 16.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("Lines", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            dialStatus(readiness, live, starting),
-            style = MaterialTheme.typography.bodySmall,
-            color = if (readiness.failure != null) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    val savedPins = settings.lineServerPins
+    var pins by remember { mutableStateOf(savedPins) }
 
-
-        // Collected before the summary, because the summary now reports when the lines last
-        // renewed and that is what a manual registration moves.
-        val lineStates = lines.map { line ->
-            line.account.lowercase() to line.state.collectAsState().value
-        }.toMap()
-
-        // What this phone is answering right now, which is the thing Apply changes. Comparing
-        // the on-screen selection with the saved one was always false by the time the screen
-        // recomposed, because the checkboxes save as they are tapped, so the button vanished
-        // the moment it was needed. Selecting nothing is a real choice, and it needs to work.
-        val answering = remember(lines, dids) {
-            val accounts = lines.map { it.account.lowercase() }.toSet()
-            dids.filter { it.routedAccount?.lowercase() in accounts }.map { it.number }.toSet()
-        }
-
-        Section(
-            "Numbers",
-            "The numbers this phone answers. Everything else, the server, the transport and " +
-                "the encryption, comes from the account itself.",
-        ) {
-            // Directly under the heading, so the state of the list reads before the list.
-            when {
-                // A cached list is already on screen, so a background refresh is not reason
-                // to cover the section in a progress bar. It shows when there is nothing to
-                // show yet, or when an operation the user started is running.
-                working != null || (fetching && dids.isEmpty()) -> {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(
-                        (working?.let { "${it.step}… " } ?: "Reading your numbers… ") +
-                            "Each step asks the provider for something, so allow up to a minute.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                failed != null -> Text(
-                    failed.reason,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                fetching -> Text(
-                    "Checking your account…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                dids.isNotEmpty() -> Text(
-                    numbersSummary(
-                        count = dids.size,
-                        checkedAt = checkedAt,
-                        lines = lines.size,
-                        renewedAt = newestRenewal(lineStates.values),
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // Each chosen number's own registration, in the section that already owns the
-            // numbers. A second section under the same name said the same thing twice.
-            // The POP row is based on the host this phone actually registered on (resolved through
-            // the provider's server list), not on the provider's own registration status, because
-            // the provider's value can name another edge host of the same POP and claim a match
-            // while the phone is somewhere else.
-            val agreements by pathfinder.agreement.collectAsState()
-            val resolvedPops by pathfinder.resolvedPop.collectAsState()
-            dids.filter { it.number in selected }.forEach { did ->
-                val line = lines.firstOrNull { it.account.equals(did.routedAccount, true) }
-                val verdict = did.routedAccount?.let { agreements[it.lowercase()] }
-                val popVerdict = did.routedAccount?.let {
-                    popVerdict(did.pop, resolvedPops[it.lowercase()])
-                } ?: PopVerdict.Unknown
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        "●",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(agreementColor(verdict)),
-                    )
-                    Text(did.number, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        agreementLabel(verdict),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Detail(
-                    "line",
-                    lineStanding(
-                        state = did.routedAccount?.let { lineStates[it.lowercase()] },
-                        transport = line?.credentials?.transport.orEmpty(),
-                        host = line?.credentials?.host.orEmpty(),
-                    ),
-                )
-                Detail(
-                    "POP",
-                    popVerdictLabel(popVerdict),
-                    error = popVerdict is PopVerdict.Mismatch,
-                )
-            }
-            NumbersList(pathfinder, selected, enabled = working == null && !fetching) { next ->
-                selected = next
-                pathfinder.selectDids(next)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
-                    onClick = {
-                        val all = pathfinder.dids.value
-                            .filter { it.routedAccount != null }
-                            .map { it.number }
-                            .toSet()
-                        selected = all
-                        pathfinder.selectDids(all)
-                        pathfinder.answerOnSelected()
-                    },
-                    enabled = working == null && !fetching,
-                ) { Text("Select all") }
-                // The same list, used as the off switch: no numbers means nothing is
-                // registered, and it stays that way across restarts.
-                TextButton(
-                    onClick = {
-                        selected = emptySet()
-                        pathfinder.selectDids(emptySet())
-                        pathfinder.answerOnSelected()
-                    },
-                    enabled = working == null && !fetching,
-                ) { Text("Select none") }
-            }
-            // A line kept alive by a foreground service does not survive Doze. Saying which
-            // state the device is in is the difference between a phone that answers at night
-            // and one that quietly stops and blames the provider.
-            // Registering again used to mean deselecting, applying, reselecting and applying,
-            // which is four taps to ask one question the alarm asks every 48 minutes.
-            if (lines.isNotEmpty()) {
-                TextButton(onClick = { pathfinder.reRegisterLines() }) {
-                    Text("Register these numbers again")
-                }
-                // The state of each line is above, so the button's effect is visible there:
-                // a line goes to "Registering: on request" and back to registered.
-            }
-            if (selected != answering) {
-                Button(
-                    onClick = { pathfinder.answerOnSelected() },
-                    enabled = working == null && !fetching,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text("Apply changes") }
-            }
-        }
-        // Its own section rather than the tail of the number list: with four numbers the row
-        // sat past the fold, and a state nobody scrolls to is a state nobody knows. Named
-        // "Battery" because that is the word somebody looks for when a line goes quiet.
-        Section(
-            "Battery",
-            "A registered line is held open by this app, and Android may idle it. That looks like " +
-                "nothing until a call goes to voicemail while the screen says everything is fine.",
-        ) {
-            // Polled rather than read once: the grant happens in a system dialog, and nothing
-            // in this screen recomposes when that dialog closes, so a single read would leave
-            // the row claiming the phone may idle an app that was just exempted.
-            val unrestricted by produceState(Battery.unrestricted(context)) {
-                while (true) {
-                    value = Battery.unrestricted(context)
-                    delay(2_000)
-                }
-            }
-            Detail(
-                "battery",
-                if (unrestricted) {
-                    "unrestricted, so the line can be kept up while the phone idles"
-                } else {
-                    "the system may idle this app, and a line that idles stops answering"
-                },
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (servers.isEmpty()) {
+            Text(
+                "No POP servers loaded yet. They are read with the account.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (unrestricted) {
-                // Removal has no API. This opens the list the system keeps, so undoing it is
-                // one tap from here rather than a walk through app info.
-                TextButton(onClick = { Battery.openSettings(context) }) {
-                    Text("Change it in Android's battery settings")
+        }
+
+        // One card per line: its name, where it connects, and the numbers riding on it.
+        accounts.forEach { sub ->
+            val accountLower = sub.account.lowercase()
+            val pin = pins[accountLower].orEmpty()
+            val accountDids = dids.filter { it.routedAccount?.equals(sub.account, true) == true }
+            val linePop = resolved[accountLower]
+            val localName = localNames[sub.account].orEmpty()
+            val displayName = localName.ifBlank { sub.label }
+            var editingName by remember { mutableStateOf(false) }
+            var nameDraft by remember { mutableStateOf(localName) }
+            val distinctPops = accountDids.map { it.pop }.distinct()
+            val enabled = enabledLines.contains(accountLower)
+            Section(title = displayName, subtitle = sub.account) {
+                // The header is the line's name and the switch that decides whether it
+                // answers here. Rename sits on the name it edits.
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { on ->
+                            val next = if (on) enabledLines + accountLower else enabledLines - accountLower
+                            pathfinder.setEnabledLines(next)
+                        },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        if (editingName) {
+                            OutlinedTextField(
+                                value = nameDraft,
+                                onValueChange = { nameDraft = it },
+                                label = { Text("Local name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                sub.account,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (editingName) {
+                        TextButton(onClick = {
+                            pathfinder.setSubAccountLocalName(sub.account, nameDraft)
+                            editingName = false
+                        }) { Text("Save") }
+                        TextButton(onClick = { editingName = false }) { Text("Cancel") }
+                    } else {
+                        TextButton(onClick = { editingName = true; nameDraft = localName }) {
+                            Text("Rename locally")
+                        }
+                    }
                 }
-            } else {
-                TextButton(onClick = { Battery.ask(context) }) {
-                    Text("Allow it to keep the line up")
+
+                ServerPicker(
+                    servers = servers,
+                    selected = pin,
+                    onSelect = { pop ->
+                        pins = if (pop.isBlank()) pins - accountLower else pins + (accountLower to pop)
+                    },
+                    enabled = working == null,
+                )
+
+                // Call out a fan-in plainly: a line carrying numbers assigned to different
+                // POPs cannot ring all of them from one edge. Names go through the same
+                // resolver as everywhere else so the names-only setting is honored.
+                if (accountDids.size > 1 && distinctPops.size > 1) {
+                    Text(
+                        "Fan-in: these numbers are assigned to different POPs (${distinctPops.joinToString(", ")}), " +
+                            "so this line cannot ring them all from one edge. Pick a connection POP, or move " +
+                            "the numbers onto one POP on the Numbers page.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (accountDids.size > 1 && distinctPops.size == 1) {
+                    Text(
+                        "Fan-in: ${accountDids.size} numbers share this line and all enter on POP ${distinctPops.first()}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Per-number verdict: where each number's calls enter, against this line's
+                // connection POP. A line that is not enabled has no connection to compare
+                // against, so it says that instead of a false "not checked yet".
+                accountDids.forEach { did ->
+                    val verdict = popVerdict(did.pop, linePop)
+                    Text(
+                        when {
+                            !enabled -> pathfinder.labelForNumber(did.number, did.description) + " · line not enabled, so nothing rings here"
+                            verdict is PopVerdict.Unknown -> pathfinder.labelForNumber(did.number, did.description) + " · POP not checked yet"
+                            verdict is PopVerdict.Match -> pathfinder.labelForNumber(did.number, did.description) + " · matches this line's POP"
+                            verdict is PopVerdict.Mismatch -> pathfinder.labelForNumber(did.number, did.description) +
+                                " · enters via POP ${verdict.didPop} but this line is on POP ${verdict.registeredPop} — incoming calls will not ring"
+                            else -> pathfinder.labelForNumber(did.number, did.description) + " · POP not checked yet"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (verdict is PopVerdict.Mismatch) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
+
+        TextButton(
+            onClick = { pathfinder.applyLinePins(pins) },
+            enabled = working == null,
+        ) { Text("Apply") }
+
+        HorizontalDivider()
 
         Section(
             "Log",
@@ -1563,10 +1380,6 @@ internal fun SettingsPage(
             TextButton(onClick = { showing = true }, enabled = lines.isNotEmpty()) {
                 Text("Show the whole log")
             }
-            // The probe wrote the report because its own files could not be read over adb from
-            // a secondary profile. Both channels are kept: the button writes under this app's
-            // files directory and the report also goes to logcat, so a session can be read
-            // either way.
             TextButton(onClick = { pathfinder.export() }) {
                 Text("Save the report to this app's files")
             }
@@ -1574,72 +1387,6 @@ internal fun SettingsPage(
                 LogDialog(lines = lines, onDismiss = { showing = false })
             }
         }
-
-        Section(
-            "Account",
-            "The API password is the only stored secret, sealed with this device's Keystore.",
-        ) {
-            Detail("email", settings.apiEmail().ifBlank { "-" })
-            Detail("password", "sealed on this device")
-            // No state is shown here: whether the account is enabled cannot be read without
-            // READ_PHONE_NUMBERS. The call itself reports which path it took.
-            TextButton(
-                onClick = { context.startActivity(TelecomBridge.settingsIntent()) },
-            ) { Text("Android call settings") }
-
-            MockServerSwitch(pathfinder)
-
-            // Pinning a POP. Blank means automatic, which is now this number's own POP: the
-            // hostname of the POP each chosen DID is assigned to, from the provider's list.
-            // Anything typed still wins, and the number rows below warn when the registration
-            // lands on a different POP than the number's own.
-            var server by remember { mutableStateOf(settings.serverOverride) }
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                label = { Text("SIP server (blank: automatic)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            TextButton(
-                onClick = {
-                    settings.serverOverride = server
-                    // Existing lines hold the old server, so they have to be rebuilt.
-                    pathfinder.restartLines()
-                },
-                enabled = working == null,
-            ) { Text("Save and register") }
-            if (settings.ownsAccount) {
-                TextButton(
-                    onClick = {
-                        settings.clearApi()
-                        onSignOut()
-                    },
-                ) { Text("Sign out") }
-            } else {
-                // One account for texts and calls. Signing out of calls alone would leave
-                // the texts side signed in and the calls side looking signed out until the
-                // next launch, when the same credentials would bring it straight back.
-                Text(
-                    "The account is the one on this app's Settings page, so it is changed " +
-                        "there and not here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TextButton(
-                onClick = {
-                    pathfinder.selectDids(emptySet())
-                    pathfinder.stopAnswering()
-                    settings.numbersConfirmed = false
-                    selected = emptySet()
-                    onReset()
-                },
-            ) { Text("Reset setup") }
-        }
-
-        // The same list as onboarding, so a number can be added or dropped later without a
-        // second, slightly different screen to learn.
     }
 }
 
@@ -1790,11 +1537,6 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
     val starting by voice.starting.collectAsState()
     val lines by voice.activeLines.collectAsState()
     val dids by voice.dids.collectAsState()
-    val agreements by voice.agreement.collectAsState()
-    val resolvedPops by voice.resolvedPop.collectAsState()
-    // The account is read once per visit. It is a preference, not a secret, so this does not
-    // touch the Keystore the way the credentials do.
-    val account = remember { settings.apiEmail() }
     var notifyAllowed by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -1810,11 +1552,12 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
 
     SectionOrFlat(
         "Voice calls",
-        "Which numbers this phone answers, whether the provider can reach it, and what " +
-            "Android is allowed to do to the line while the screen is off.",
+        "Whether this phone can take calls: the registration state and whether a call can " +
+            "ring through. Where a number's calls enter is set on the Numbers page, and each " +
+            "line's connection POP is chosen below.",
         flat,
     ) {
-        if (account.isBlank()) {
+        if (settings.apiEmail().isBlank()) {
             Text(
                 "No account is connected for calls yet. The same VoIP.ms API password is " +
                     "used for texts and calls, and nothing can ring until the numbers are chosen.",
@@ -1827,51 +1570,21 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
             return@SectionOrFlat
         }
 
-        Detail("account", account)
         // The one fact that decides whether a call can arrive, before the detail below it.
         Detail(
             "calls",
             dialStatus(readiness, live, starting),
             error = readiness.failure != null,
         )
-        // Each line's own opinion beside the provider's. They can disagree, and only the
-        // provider's decides whether calls arrive.
-        val lineStates = lines.map { line ->
-            line.account.lowercase() to line.state.collectAsState().value
-        }.toMap()
-        val chosen = remember(dids, lines) {
-            val answering = lines.map { it.account.lowercase() }.toSet()
-            dids.filter { it.routedAccount?.lowercase() in answering }
+        val enabled by voice.enabledLines.collectAsState()
+        val chosen = remember(dids, enabled) {
+            dids.filter { it.routedAccount?.lowercase() in enabled }
         }
-        if (chosen.isEmpty()) {
-            Detail("numbers", "none chosen yet")
-        }
-        for (did in chosen) {
-            val line = lines.firstOrNull { it.account.equals(did.routedAccount, true) }
-            val verdict = did.routedAccount?.let { agreements[it.lowercase()] }
-            val popVerdict = did.routedAccount?.let {
-                popVerdict(did.pop, resolvedPops[it.lowercase()])
-            } ?: PopVerdict.Unknown
-            Detail(
-                prettyNumber(did.number),
-                lineStanding(
-                    state = did.routedAccount?.let { lineStates[it.lowercase()] },
-                    transport = line?.credentials?.transport.orEmpty(),
-                    host = line?.credentials?.host.orEmpty(),
-                ),
-            )
-            Detail(
-                "provider",
-                agreementLabel(verdict),
-                error = verdict is Voice.Agreement.Disagrees ||
-                    verdict is Voice.Agreement.Unreachable,
-            )
-            Detail(
-                "POP",
-                popVerdictLabel(popVerdict),
-                error = popVerdict is PopVerdict.Mismatch,
-            )
-        }
+        // The number count is repeated under Numbers below; the status belongs here.
+        Detail(
+            "numbers",
+            if (chosen.isEmpty()) "no line enabled yet" else "${chosen.size} number(s) on enabled lines",
+        )
 
         // A call rings through a notification, so without permission it can arrive and not
         // be answerable. Saying so here beats finding out from a silent phone.
@@ -1886,63 +1599,64 @@ internal fun VoiceSection(container: Container, onOpenVoice: () -> Unit, flat: B
                 Text("Allow call notifications")
             }
         }
+    }
+}
 
-        // Read once for this visit, not polled. The Lines page polls because the grant is
-        // made from that page; here the value only has to be true when the page is opened,
-        // and a background loop would keep a screen that is merely being read busy.
-        val unrestricted = remember { Battery.unrestricted(context) }
-        Detail(
-            "battery",
-            if (unrestricted) "unrestricted, so a line can stay up while the phone idles"
-            else "the system may idle this app, and a line that idles stops answering",
-            error = !unrestricted,
+/**
+ * The battery and refresh-alarm rows, which belong to wakefulness, not to the numbers.
+ *
+ * The binding is kept alive by Android; these two rows say what Android is allowed to do to it
+ * while the screen is off. Battery is a real setting, and refresh alarms need the exact-alarm
+ * grant to renew the binding before it expires.
+ */
+@Composable
+internal fun WakefulnessRows(voice: Voice) {
+    val context = LocalContext.current
+    // Read once for this visit, not polled. The Lines page polls because the grant is
+    // made from that page; here the value only has to be true when the page is opened,
+    // and a background loop would keep a screen that is merely being read busy.
+    val unrestricted = remember { Battery.unrestricted(context) }
+    Detail(
+        "battery",
+        if (unrestricted) "unrestricted, so a line can stay up while the phone idles"
+        else "the system may idle this app, and a line that idles stops answering",
+        error = !unrestricted,
+    )
+    TextButton(
+        onClick = {
+            if (unrestricted) Battery.openSettings(context) else Battery.ask(context)
+        },
+    ) {
+        Text(
+            if (unrestricted) "Change it in Android's battery settings"
+            else "Allow it to keep the line up",
         )
-        TextButton(
-            onClick = {
-                if (unrestricted) Battery.openSettings(context) else Battery.ask(context)
-            },
-        ) {
-            Text(
-                if (unrestricted) "Change it in Android's battery settings"
-                else "Allow it to keep the line up",
-            )
-        }
+    }
 
-        // The binding is kept alive by a refresh alarm. Without the exact-alarm grant Android
-        // may defer that refresh past the expiry of the grant, so the line reads as registered
-        // until a call arrives and does not ring. Nothing ever asked for the grant: the manifest
-        // declared the permission, the code fell back to the inexact alarm and logged it, and
-        // from Android 14 the grant is off by default for a new install.
-        var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
-        LifecycleResumeEffect(Unit) {
-            val now = ExactAlarms.allowed(context)
-            // A grant given on the system page only applies to alarms set after it, and the one
-            // already in flight was set the inexact way.
-            if (now != exactAlarms) {
-                exactAlarms = now
-                voice.rearmRefreshAlarms()
-            }
-            onPauseOrDispose { }
+    // The binding is kept alive by a refresh alarm. Without the exact-alarm grant Android
+    // may defer that refresh past the expiry of the grant, so the line reads as registered
+    // until a call arrives and does not ring. Nothing ever asked for the grant: the manifest
+    // declared the permission, the code fell back to the inexact alarm and logged it, and
+    // from Android 14 the grant is off by default for a new install.
+    var exactAlarms by remember { mutableStateOf(ExactAlarms.allowed(context)) }
+    LifecycleResumeEffect(Unit) {
+        val now = ExactAlarms.allowed(context)
+        // A grant given on the system page only applies to alarms set after it, and the one
+        // already in flight was set the inexact way.
+        if (now != exactAlarms) {
+            exactAlarms = now
+            voice.rearmRefreshAlarms()
         }
-        Detail(
-            "refresh alarms",
-            if (exactAlarms) "exact, so a line renews before its binding expires"
-            else "inexact, so Android may defer the renewal until the line has expired",
-            error = !exactAlarms,
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarms) {
-            TextButton(onClick = { ExactAlarms.openSettings(context) }) { Text("Allow exact alarms for the line refresh") }
-        }
-
-        // The ways out, last. Everything above reads as one list of facts, and the rows that carry
-        // an action keep that action directly beneath them: the plain rows first, then the ones
-        // that can ask for something, then where to go to change the rest.
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onOpenVoice) { Text("Lines and registration") }
-            TextButton(onClick = { context.startActivity(TelecomBridge.settingsIntent()) }) {
-                Text("Android call settings")
-            }
-        }
+        onPauseOrDispose { }
+    }
+    Detail(
+        "refresh alarms",
+        if (exactAlarms) "exact, so a line renews before its binding expires"
+        else "inexact, so Android may defer the renewal until the line has expired",
+        error = !exactAlarms,
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarms) {
+        TextButton(onClick = { ExactAlarms.openSettings(context) }) { Text("Allow exact alarms for the line refresh") }
     }
 }
 
