@@ -640,13 +640,18 @@ private fun NumbersSection(
     val localNames by container.voice.didLocalNames.collectAsState()
     val namesOnly by container.voice.namesOnly.collectAsState()
     val localName = localNames[did.number].orEmpty()
-    val displayName = localName.ifBlank { did.description }
+    // The seed for the local rename field, and the fallback display name. The DID note is
+    // the web portal's editable field and beats the city/rate-center description when a
+    // person has filled it in; the description is only the fallback when both the local
+    // name and the note are empty.
+    val seedName = localName.ifBlank { did.note.ifBlank { did.description } }
+    val displayName = localName.ifBlank { did.note.ifBlank { did.description } }
     var editingName by remember { mutableStateOf(false) }
-    var nameDraft by remember { mutableStateOf(localName) }
+    var nameDraft by remember { mutableStateOf(seedName) }
 
     Section(
         title = if (namesOnly) {
-            container.voice.labelForNumber(did.number, did.description)
+            container.voice.labelForNumber(did.number, did.description, did.note)
         } else {
             listOfNotNull(
                 prettyNumber(did.number),
@@ -717,7 +722,7 @@ private fun NumbersSection(
                 else "local name: $displayName · tap to rename locally",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.clickable { editingName = true; nameDraft = localName },
+                modifier = Modifier.clickable { editingName = true; nameDraft = seedName },
             )
         }
     }

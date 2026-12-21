@@ -92,10 +92,20 @@ class VoiceApiTest {
     @Test
     fun `a did carries its assigned pop`() = runBlocking {
         reply(
-            """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}""",
+            """{"status":"success","dids":[{"did":"5551234567","description":"Desk","note":"Home line","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}""",
         )
         val did = api().dids().first()
         assertEquals("16", did.pop)
+    }
+
+    @Test
+    fun `a did carries its editable note alongside the description`() = runBlocking {
+        reply(
+            """{"status":"success","dids":[{"did":"5551234567","description":"MIAMI, FL","note":"Home phone","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}""",
+        )
+        val did = api().dids().first()
+        assertEquals("Home phone", did.note)
+        assertEquals("MIAMI, FL", did.description)
     }
 
     @Test

@@ -1520,6 +1520,7 @@ class Voice(
                 out += Did(
                     number = row.optString("did"),
                     description = row.optString("description"),
+                    note = row.optString("note"),
                     routing = row.optString("routing"),
                     voicemail = row.optString("voicemail"),
                     dialtime = row.optInt("dialtime"),
@@ -1600,6 +1601,7 @@ class Voice(
                 JSONObject()
                     .put("did", did.number)
                     .put("description", did.description)
+                    .put("note", did.note)
                     .put("routing", did.routing)
                     .put("voicemail", did.voicemail)
                     .put("dialtime", did.dialtime)
@@ -1681,37 +1683,52 @@ class Voice(
     }
 
     /**
-     * The name to show for a DID: its local name if set, else the provider's description,
-     * else the pretty number. Local names never leave this device, so this is the one label
-     * every screen should use.
+     * The name to show for a DID: its local name if set, else the provider's note, else the
+     * provider's description, else the pretty number. The DID note is the web portal's
+     * editable "Note" field and beats the city/rate-center description when a person has
+     * filled it in. Local names never leave this device, so this is the one label every
+     * screen should use.
      */
-    fun displayNameFor(did: Did): String = displayNameForNumber(did.number, did.description)
+    fun displayNameFor(did: Did): String = displayNameForNumber(did.number, did.description, did.note)
 
     /**
      * The name to show for a number that is not in the parsed DID list (a store row, a call
-     * record): its local name if set, else the pretty number.
+     * record): its local name if set, else the provider's note, else the description, else
+     * the pretty number.
      */
-    fun displayNameForNumber(number: String, providerDescription: String = ""): String =
-        _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
-            ?: providerDescription.ifBlank { prettyNumber(number) }
+    fun displayNameForNumber(
+        number: String,
+        providerDescription: String = "",
+        providerNote: String = "",
+    ): String = providerName(number, providerDescription, providerNote).ifBlank { prettyNumber(number) }
 
     /**
      * The label to show for a number, honoring the "names only" privacy setting.
      *
-     * With names only on, a number with a local name or a provider description shows that
-     * name and nothing else; the number appears only when nothing names it. With names only
-     * off, the name and the number are both shown, which is what the app showed before the
-     * setting existed. This is the same resolver Contacts will feed names into later.
+     * With names only on, a number with a local name, a provider note or a provider
+     * description shows that name and nothing else; the number appears only when nothing
+     * names it. With names only off, the name and the number are both shown, which is what
+     * the app showed before the setting existed. This is the same resolver Contacts will
+     * feed names into later.
      */
-    fun labelForNumber(number: String, providerDescription: String = ""): String {
-        val name = _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
-            ?: providerDescription.takeIf { it.isNotBlank() }
+    fun labelForNumber(number: String, providerDescription: String = "", providerNote: String = ""): String {
+        val name = providerName(number, providerDescription, providerNote)
         return if (_namesOnly.value) {
-            name ?: prettyNumber(number)
+            name.ifBlank { prettyNumber(number) }
         } else {
-            listOfNotNull(prettyNumber(number), name).joinToString(" · ")
+            listOfNotNull(prettyNumber(number), name.ifBlank { null }).joinToString(" · ")
         }
     }
+
+    /** The local name if set, else the provider's note, else its description, else blank. */
+    private fun providerName(
+        number: String,
+        providerDescription: String,
+        providerNote: String,
+    ): String = _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
+        ?: providerNote.takeIf { it.isNotBlank() }
+        ?: providerDescription.takeIf { it.isNotBlank() }
+        ?: ""
 
     /**
      * Asks the provider what it recorded for today's calls.
