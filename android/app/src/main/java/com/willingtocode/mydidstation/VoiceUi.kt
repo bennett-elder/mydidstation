@@ -1343,12 +1343,12 @@ internal fun LinesContent(pathfinder: Voice) {
                     val verdict = popVerdict(did.pop, linePop)
                     Text(
                         when {
-                            !enabled -> pathfinder.labelForNumber(did.number, did.description) + " · line not enabled, so nothing rings here"
-                            verdict is PopVerdict.Unknown -> pathfinder.labelForNumber(did.number, did.description) + " · POP not checked yet"
-                            verdict is PopVerdict.Match -> pathfinder.labelForNumber(did.number, did.description) + " · matches this line's POP"
-                            verdict is PopVerdict.Mismatch -> pathfinder.labelForNumber(did.number, did.description) +
+                            !enabled -> pathfinder.labelForNumber(did.number, did.description, did.note) + " · line not enabled, so nothing rings here"
+                            verdict is PopVerdict.Unknown -> pathfinder.labelForNumber(did.number, did.description, did.note) + " · POP not checked yet"
+                            verdict is PopVerdict.Match -> pathfinder.labelForNumber(did.number, did.description, did.note) + " · matches this line's POP"
+                            verdict is PopVerdict.Mismatch -> pathfinder.labelForNumber(did.number, did.description, did.note) +
                                 " · enters via POP ${verdict.didPop} but this line is on POP ${verdict.registeredPop} — incoming calls will not ring"
-                            else -> pathfinder.labelForNumber(did.number, did.description) + " · POP not checked yet"
+                            else -> pathfinder.labelForNumber(did.number, did.description, did.note) + " · POP not checked yet"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (verdict is PopVerdict.Mismatch) MaterialTheme.colorScheme.error

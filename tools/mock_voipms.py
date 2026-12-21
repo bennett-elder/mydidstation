@@ -70,7 +70,11 @@ LOCK = threading.Lock()
 DIDS = [
     {
         "did": "5551234567",
-        "description": "Home phone",
+        # description is the city/rate-center the number lives in and is not editable in
+        # the web UI; note is the field a person can edit and is what the app should show
+        # first when set.
+        "description": "MIAMI, FL",
+        "note": "Home phone",
         "routing": "account:100001_VoIP",
         "voicemail": "1001",
         "dialtime": "60",
@@ -89,7 +93,8 @@ DIDS = [
         "did": "5559876543",
         # The number Nana calls us on. Only she has it, so SMS is disabled: nobody needs the
         # spam that a number nobody texts gets. It rings the kitchen phone on its own line.
-        "description": "Nana's calls",
+        "description": "ATLANTA, GA",
+        "note": "Nana's calls",
         "routing": "account:100002_VoIP",
         # Points at the same mailbox as the first DID on purpose: mailboxes are not tied
         # one-to-one to numbers, and pointing several at one box is a normal setup.
@@ -102,7 +107,8 @@ DIDS = [
     },
     {
         "did": "5551112222",
-        "description": "Work phone",
+        "description": "DALLAS, TX",
+        "note": "Work phone",
         # Shares the office line with the home phone: the fan-in that is cheap to read.
         "routing": "account:100001_VoIP",
         "voicemail": "1001",
@@ -115,10 +121,12 @@ DIDS = [
     },
     {
         "did": "5550009999",
-        "description": "2FA",
+        # No note: this number has no friendly name set in the portal, so the app falls
+        # back to the city description. That is the case worth seeing next to the others.
+        "description": "TAMPA, FL",
+        "routing": "voicemail:1001",
         # Not routable to a phone, which the app must show but refuse to select. It exists
         # for verification codes and nothing else, so it goes straight to voicemail.
-        "routing": "voicemail:1001",
         "voicemail": "1001",
         "pop": "16",
         "billing_type": "2",

@@ -142,6 +142,15 @@ data class CallRecord(
 data class Did(
     val number: String,
     val description: String,
+    /**
+     * The DID's note, as `note` in `getDIDsInfo`.
+     *
+     * This is the field the web portal labels "Note" and it is user-editable, unlike
+     * [description], which is the number's assigned city/rate-center and cannot be edited.
+     * When a person has filled it in, it is the better name to show and the better seed for
+     * the local rename field; when it is blank the description is the fallback.
+     */
+    val note: String = "",
     val routing: String,
     val voicemail: String,
     val dialtime: Int,
@@ -246,6 +255,7 @@ class VoiceApi(
             out += Did(
                 number = number,
                 description = row.optString("description").trim(),
+                note = row.optString("note").trim(),
                 routing = row.optString("routing").trim(),
                 voicemail = row.optString("voicemail").trim(),
                 dialtime = row.optString("dialtime").trim().toIntOrNull() ?: 0,

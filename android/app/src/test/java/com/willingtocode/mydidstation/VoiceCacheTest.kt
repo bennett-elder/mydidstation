@@ -77,7 +77,7 @@ class VoiceCacheTest {
         """{"status":"success","accounts":[{"id":"99785","account":"100000_VoIP","username":"VoIP","password":"voip@house"}]}"""
 
     private val didsBody =
-        """{"status":"success","dids":[{"did":"5551234567","description":"Desk","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}"""
+        """{"status":"success","dids":[{"did":"5551234567","description":"MIAMI, FL","note":"Home line","routing":"account:100000_VoIP","voicemail":"","dialtime":"60","pop":"16"}]}"""
 
     private val serversBody =
         """{"status":"success","servers":[{"server_name":"Mock POP 1","server_hostname":"10.0.2.2","server_pop":"1","server_recommended":"yes"},{"server_name":"Mock POP 16","server_hostname":"10.0.2.2","server_pop":"16","server_recommended":"no"}]}"""
@@ -103,6 +103,8 @@ class VoiceCacheTest {
         assertEquals("5551234567", second.dids.value.first().number)
         assertEquals("account:100000_VoIP", second.dids.value.first().routing)
         assertEquals("the pop survives the cache", "16", second.dids.value.first().pop)
+        assertEquals("the note survives the cache", "Home line", second.dids.value.first().note)
+        assertEquals("the description survives the cache", "MIAMI, FL", second.dids.value.first().description)
 
         // Nothing is chosen here, so starting up has nothing to restore and nothing to read.
         second.startUp()

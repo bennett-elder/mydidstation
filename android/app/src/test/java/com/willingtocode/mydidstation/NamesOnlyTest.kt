@@ -60,6 +60,31 @@ class NamesOnlyTest {
     }
 
     @Test
+    fun `the editable note beats the city description`() {
+        assertEquals(
+            "Home phone",
+            voice.labelForNumber("5551234567", "MIAMI, FL", "Home phone"),
+        )
+    }
+
+    @Test
+    fun `the local name beats the note and the description`() {
+        voice.setDidLocalName("5551234567", "Kitchen")
+        assertEquals(
+            "Kitchen",
+            voice.labelForNumber("5551234567", "MIAMI, FL", "Home phone"),
+        )
+    }
+
+    @Test
+    fun `a number with only a note still shows the note`() {
+        assertEquals(
+            "Nana's calls",
+            voice.labelForNumber("5559876543", "", "Nana's calls"),
+        )
+    }
+
+    @Test
     fun `a number with no name falls back to the pretty number`() {
         assertEquals("(555) 123-4567", voice.labelForNumber("5551234567"))
     }
