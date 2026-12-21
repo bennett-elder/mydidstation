@@ -38,6 +38,15 @@ from the request's own host, so the emulator's 10.0.2.2 reaches this process too
 
 Every API call is logged with a timestamp, so the polling cadence is visible in
 the terminal while you watch the app.
+
+**It learns the wire registration, so `getRegistrationStatus` is truthful.** When
+`tools/mock_sip.py` runs with `--api-url` pointing at this process, a granted REGISTER
+posts to `/control/sip-registered` and an `Expires: 0` posts to `/control/sip-unregistered`,
+filling the same `REGISTRATIONS` map that a manual `/control/register?account=...` fills.
+The provider's second opinion therefore agrees with what actually registered, instead of
+claiming nothing is registered for a line the SIP mock just granted. The two tools must run
+together with `mock_sip.py --api-url http://localhost:8765` (the default), or the SIP side
+never tells this side anything.
 """
 
 import argparse
@@ -61,7 +70,7 @@ LOCK = threading.Lock()
 DIDS = [
     {
         "did": "5551234567",
-        "description": "Mock main",
+        "description": "Home phone",
         "routing": "account:100001_VoIP",
         "voicemail": "1001",
         "dialtime": "60",
@@ -78,12 +87,14 @@ DIDS = [
     },
     {
         "did": "5559876543",
-        "description": "Mock side, no SMS on this one",
-        "routing": "account:100001_VoIP",
+        # The number Nana calls us on. Only she has it, so SMS is disabled: nobody needs the
+        # spam that a number nobody texts gets. It rings the kitchen phone on its own line.
+        "description": "Nana's calls",
+        "routing": "account:100002_VoIP",
         # Points at the same mailbox as the first DID on purpose: mailboxes are not tied
         # one-to-one to numbers, and pointing several at one box is a normal setup.
         "voicemail": "1001",
-        "pop": "16",
+        "pop": "1",
         "billing_type": "2",
         "cnam": "0",
         "sms_available": "0",
@@ -91,10 +102,9 @@ DIDS = [
     },
     {
         "did": "5551112222",
-        "description": "Mock second line",
-        # A second sub-account so the multi-line path is exercisable: one registration
-        # per sub-account is the behaviour worth modelling.
-        "routing": "account:100002_VoIP",
+        "description": "Work phone",
+        # Shares the office line with the home phone: the fan-in that is cheap to read.
+        "routing": "account:100001_VoIP",
         "voicemail": "1001",
         "dialtime": "60",
         "pop": "16",
@@ -105,25 +115,27 @@ DIDS = [
     },
     {
         "did": "5550009999",
-        "description": "Mock straight to voicemail",
-        # Not routable to a phone, which the app must show but refuse to select.
+        "description": "2FA",
+        # Not routable to a phone, which the app must show but refuse to select. It exists
+        # for verification codes and nothing else, so it goes straight to voicemail.
         "routing": "voicemail:1001",
         "voicemail": "1001",
         "pop": "16",
         "billing_type": "2",
         "cnam": "0",
-        "sms_available": "0",
-        "sms_enabled": "0",
+        "sms_available": "1",
+        "sms_enabled": "1",
     },
 ]
 
-# Sub-accounts, as getSubAccounts reports them. Two of them on purpose: the app keeps
-# one registration per sub-account, so a single sub-account cannot test that.
+# Sub-accounts, as getSubAccounts reports them. Three on purpose: the office line carries the
+# home and work numbers (the fan-in), the kitchen line carries Nana's calls, and the
+# living-room line is spare so the multi-line path is exercisable beyond a single sub-account.
 SUBS = [
     {
         "id": "100001",
         "account": "100001_VoIP",
-        "description": "Mock line",
+        "description": "Office phone",
         "password": "mockpass1",
         "auth_type": "user",
         "device_type": "IP",
@@ -147,7 +159,7 @@ SUBS = [
     {
         "id": "100002",
         "account": "100002_VoIP",
-        "description": "Mock line two",
+        "description": "Kitchen phone",
         "password": "mockpass2",
         "auth_type": "user",
         "device_type": "IP",
@@ -166,24 +178,40 @@ SUBS = [
         "protocol": "1",
         "dialing_mode": "1",
     },
+    {
+        "id": "100003",
+        "account": "100003_VoIP",
+        "description": "Living room phone",
+        "password": "mockpass3",
+        "auth_type": "user",
+        "device_type": "IP",
+        "callerid_number": "5550009999",
+        "lock_international": "0",
+        "international_route": "1",
+        "canada_routing": "2",
+        "music_on_hold": "",
+        "allowed_codecs": "ulaw",
+        "dtmf_mode": "auto",
+        "nat": "yes",
+        "rtp_timeout": "300",
+        "rtp_hold_timeout": "600",
+        "sip_traffic": "0",
+        "max_expiry": "3600",
+        "protocol": "1",
+        "dialing_mode": "1",
+    },
 ]
 
-# Two POPs, both pointing at this machine (10.0.2.2 is the emulator's alias for the host).
-# POP 1 is recommended; POP 16 is what the mock DIDs are assigned to, so the automatic server
-# resolves to it when the server field is blank. /control/register can set the registration on
-# either, which is what makes the POP-mismatch warning exercisable.
+# One POP, pointing at this machine (10.0.2.2 is the emulator's alias for the host).
+# The mock DIDs are all assigned POP 16, so the automatic server resolves to it. A single
+# POP is deliberate: two POPs sharing one hostname cannot be told apart by the host->POP
+# lookup, so a second entry would only ever resolve to the first one listed.
 SERVERS = [
-    {
-        "server_name": "Mock POP 1",
-        "server_hostname": "10.0.2.2",
-        "server_pop": "1",
-        "server_recommended": "yes",
-    },
     {
         "server_name": "Mock POP 16",
         "server_hostname": "10.0.2.2",
         "server_pop": "16",
-        "server_recommended": "no",
+        "server_recommended": "yes",
     },
 ]
 
@@ -672,6 +700,29 @@ class Handler(BaseHTTPRequestHandler):
                 now = dict(REGISTRATIONS[account])
             self.log_api(f"control: {account} registered {now['register_transport']}")
             return self.send_json({"registered": "yes", "registrations": [now]})
+        if route == "/control/sip-registered":
+            # Called by tools/mock_sip.py when a REGISTER is granted, so the provider's
+            # own getRegistrationStatus agrees with the wire instead of only with a manual
+            # /control/register. The real provider learns a binding the same way.
+            account = fields.get("account", "")
+            with LOCK:
+                REGISTRATIONS[account] = {
+                    "account": account,
+                    "server_hostname": fields.get("server_hostname", "10.0.2.2"),
+                    "register_transport": fields.get("transport", "UDP"),
+                    "register_ip": fields.get("ip", "192.0.2.10"),
+                    "register_port": fields.get("port", "5060"),
+                    "server_pop": fields.get("server_pop", "16"),
+                }
+                now = dict(REGISTRATIONS[account])
+            self.log_api(f"sip: {account} registered {now['register_transport']}")
+            return self.send_json({"registered": "yes", "registrations": [now]})
+        if route == "/control/sip-unregistered":
+            account = fields.get("account", "")
+            with LOCK:
+                REGISTRATIONS.pop(account, None)
+            self.log_api(f"sip: {account} unregistered")
+            return self.send_json({"registered": "no"})
         if route == "/control/reset":
             with LOCK:
                 STATE["fail_code"] = 0
@@ -992,6 +1043,30 @@ class Handler(BaseHTTPRequestHandler):
                 kept = dict(target)
             self.log_api(f"setSubAccount {kept['account']} codecs={kept['allowed_codecs']} "
                          f"encrypted={kept['sip_traffic']} expiry={kept['max_expiry']}")
+            return self.send_json({"status": "success"})
+
+        if method == "setDIDPOP":
+            did = fields.get("did", "")
+            pop = fields.get("pop", "")
+            with LOCK:
+                target = next((one for one in DIDS if one["did"] == did), None)
+                if target is None:
+                    self.log_api(f"setDIDPOP did={did} -> not found")
+                    return self.send_json({"status": "invalid_did"})
+                target["pop"] = pop
+            self.log_api(f"setDIDPOP {did} pop={pop}")
+            return self.send_json({"status": "success"})
+
+        if method == "setDIDRouting":
+            did = fields.get("did", "")
+            routing = fields.get("routing", "")
+            with LOCK:
+                target = next((one for one in DIDS if one["did"] == did), None)
+                if target is None:
+                    self.log_api(f"setDIDRouting did={did} -> not found")
+                    return self.send_json({"status": "invalid_did"})
+                target["routing"] = routing
+            self.log_api(f"setDIDRouting {did} routing={routing}")
             return self.send_json({"status": "success"})
 
         if method == "getCDR":

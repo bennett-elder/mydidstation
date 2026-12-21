@@ -230,6 +230,27 @@ class Settings(
         prefs.edit().putBoolean(KEY_NOTIFY, on).apply()
     }
 
+    /** Whether a new voicemail recording is allowed to notify. Independent of texts and calls. */
+    fun voicemailNotificationsEnabled(): Boolean = prefs.getBoolean(KEY_NOTIFY_VOICEMAIL, true)
+
+    fun setVoicemailNotificationsEnabled(on: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFY_VOICEMAIL, on).apply()
+    }
+
+    /**
+     * Whether an incoming call is allowed to ring and show the call screen.
+     *
+     * Independent of the OS permission and of the text/voicemail toggles. Off means the phone
+     * does not ring, no incoming-call dialog appears and the microphone is not asked for at
+     * startup, because the point is a phone that does not announce calls at all. Outbound
+     * calls are unaffected. Default on, because a phone that rings is the expected behavior.
+     */
+    fun incomingCallNotificationsEnabled(): Boolean = prefs.getBoolean(KEY_NOTIFY_CALLS, true)
+
+    fun setIncomingCallNotificationsEnabled(on: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFY_CALLS, on).apply()
+    }
+
     /** True once the permission has been asked for, so the prompt does not nag. */
     fun notifyAsked(): Boolean = prefs.getBoolean(KEY_NOTIFY_ASKED, false)
 
@@ -279,6 +300,9 @@ class Settings(
         private const val KEY_BACKGROUND_CADENCE = "background_cadence"
         private const val KEY_NEXT_POLL_AT = "next_poll_at"
         private const val KEY_NOTIFY = "notify_incoming"
+        const val KEY_NOTIFY_VOICEMAIL = "notify_voicemail"
+        const val KEY_NOTIFY_CALLS = "notify_calls"
+
         private const val KEY_NOTIFY_ASKED = "notify_permission_asked"
         private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
         private const val KEY_CREDENTIALS_DROPPED = "credentials_dropped"

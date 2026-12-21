@@ -116,9 +116,20 @@ class NotifyTest {
     @Test
     fun `notifications turned off silence both paths`() {
         Settings(context).setNotificationsEnabled(false)
+        Settings(context).setVoicemailNotificationsEnabled(false)
         notifier.newIncoming(did, them, "a", count = 1)
         notifier.newVoicemail("1001", "Front desk", count = 1)
         assertTrue(posted().isEmpty())
+    }
+
+    @Test
+    fun `voicemail mutes independently of texts`() {
+        Settings(context).setVoicemailNotificationsEnabled(false)
+        notifier.newVoicemail("1001", "Front desk", count = 1)
+        assertTrue(posted().isEmpty())
+
+        notifier.newIncoming(did, them, "a", count = 1)
+        assertEquals("texts still notify when voicemail is muted", 1, posted().size)
     }
 
     @Test

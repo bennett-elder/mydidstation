@@ -21,6 +21,13 @@ yourself and to watch the counters move.
 
 The identity is not checked: anything presented is accepted, because the point is the
 exchange, not the password. That also means this must never be reachable off this machine.
+
+**It reports grants to the REST mock, so the provider's view agrees with the wire.** After a
+200 to a REGISTER with a non-zero expiry, it POSTs `/control/sip-registered` to `--api-url`
+(default `http://localhost:8765`, which is `tools/mock_voipms.py`); an `Expires: 0` POSTs
+`/control/sip-unregistered`. That fills the REST mock's `REGISTRATIONS`, so a later
+`getRegistrationStatus` mirrors reality instead of a manual `/control/register`. If the REST
+mock is on another host, pass `--api-url http://<host>:8765`.
 """
 
 import argparse
@@ -29,6 +36,8 @@ import re
 import socket
 import threading
 import time
+import urllib.request
+import urllib.parse
 
 REALM = "mock"
 MAX_EXPIRY = 3600
@@ -171,6 +180,12 @@ def expiry_of(headers):
     return int(headers.get("expires", MAX_EXPIRY) or 0)
 
 
+def account_of(headers):
+    """The SIP username from the From header, e.g. `100001_VoIP` in `<sip:100001_VoIP@...>`."""
+    match = re.search(r"sip:([^@>\s]+)@", headers.get("from", ""))
+    return match.group(1) if match else ""
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=5060)
@@ -180,6 +195,9 @@ def main():
                         help="UDP port that places a call into the app when it receives 'invite'")
     parser.add_argument("--host", default="10.0.2.2",
                         help="address advertised in SDP, as the emulator sees this machine")
+    parser.add_argument("--api-url", default="http://localhost:8765",
+                        help="REST mock's base URL, so a granted REGISTER is reported "
+                             "and getRegistrationStatus agrees with the wire")
     args = parser.parse_args()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -189,7 +207,24 @@ def main():
 
     # Where the app last registered. A call has to arrive at the contact it advertised, which
     # is the only address the provider would use.
-    registration = {"source": None, "contact": ""}
+    registration = {"source": None, "contact": "", "account": ""}
+
+    def tell(route, account, granted):
+        """Report a grant to the REST mock, so its getRegistrationStatus mirrors the wire."""
+        if not args.api_url or not account:
+            return
+        params = urllib.parse.urlencode({
+            "account": account,
+            "transport": "UDP",
+            "port": str(args.port),
+            "expires": str(granted),
+            "server_pop": "16",
+        })
+        try:
+            with urllib.request.urlopen(f"{args.api_url}{route}?{params}", timeout=2) as r:
+                r.read()
+        except Exception as err:
+            log(f"api: could not report {route} for {account}: {err}")
 
     def call_the_app():
         target = registration["source"]
@@ -250,10 +285,13 @@ def main():
             if asked == 0:
                 log(f"REGISTER from {who} -> 200, binding removed")
                 sock.sendto(answering(headers, 200, "OK", [("Expires", "0")]), source)
+                tell("/control/sip-unregistered", account_of(headers), 0)
+                registration["account"] = ""
                 continue
             granted = min(asked, MAX_EXPIRY)
             registration["source"] = source
             registration["contact"] = re.sub(r"<|>", "", headers.get("contact", "")).split(";")[0]
+            registration["account"] = account_of(headers)
             contact = re.sub(r";expires=\d+", "", headers.get("contact", ""), flags=re.I)
             log(f"REGISTER from {who} -> 200, granted {granted} s")
             sock.sendto(
@@ -263,6 +301,7 @@ def main():
                 ]),
                 source,
             )
+            tell("/control/sip-registered", registration["account"], granted)
             continue
 
         if method == "INVITE":

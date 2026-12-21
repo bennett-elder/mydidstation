@@ -18,14 +18,6 @@ internal object Provider {
         return text.trim()
     }
 
-    /** A port typed into the server field, if there was one. */
-    fun port(input: String): Int? {
-        val afterScheme = input.trim().substringAfter("sip:", input.trim())
-        val hostPart = afterScheme.substringBefore('/').substringBefore(';')
-        if (!hostPart.contains(':')) return null
-        return hostPart.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 }
-    }
-
     /**
      * Digits, and a leading `+` when there was one.
      *

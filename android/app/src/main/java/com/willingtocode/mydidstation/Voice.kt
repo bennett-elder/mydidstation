@@ -271,16 +271,32 @@ class Voice(
     val servers: StateFlow<List<ServerPop>> = _servers
 
     /**
-     * The numbers chosen here, as state.
+     * The lines this phone answers on, as state.
      *
      * The settings object is plain storage and tells nobody when it changes, so a screen that
-     * read it directly kept the selection it was first built with. The call list did exactly
-     * that: a number was unchecked and applied, and its calls stayed in the list, because
-     * nothing had asked the list to look again. This is the same selection in a form that
-     * recomposes.
+     * read it directly kept the selection it was first built with. Same pattern as the
+     * number selection it replaced: publish here so the screen recomposes.
      */
-    private val _selectedDids = MutableStateFlow(settings.selectedDids)
-    val selectedDids: StateFlow<Set<String>> = _selectedDids
+    private val _enabledLines = MutableStateFlow(settings.enabledLines)
+    val enabledLines: StateFlow<Set<String>> = _enabledLines
+
+    /**
+     * The local display names for DIDs, as state.
+     *
+     * The settings object is plain storage and tells nobody when it changes, so a screen that
+     * read `didLocalNames` directly kept the name it was first built with until it was left
+     * and returned. Same pattern as [selectedDids]: publish here so the screen recomposes.
+     */
+    private val _didLocalNames = MutableStateFlow(settings.didLocalNames)
+    val didLocalNames: StateFlow<Map<String, String>> = _didLocalNames
+
+    /** Same contract as [didLocalNames], for sub-accounts. */
+    private val _subAccountLocalNames = MutableStateFlow(settings.subAccountLocalNames)
+    val subAccountLocalNames: StateFlow<Map<String, String>> = _subAccountLocalNames
+
+    /** Whether numbers with a local name or description show only the name, never the number. */
+    private val _namesOnly = MutableStateFlow(settings.namesOnly)
+    val namesOnly: StateFlow<Boolean> = _namesOnly
 
     private val _checkedAt = MutableStateFlow(settings.checkedAt)
     val checkedAt: StateFlow<Long> = _checkedAt
@@ -654,12 +670,27 @@ class Voice(
         }
         val caller = callerOf(message.header("From").orEmpty())
         val did = numberIn(message.header("To").orEmpty()).ifBlank { line.account }
+        // The "incoming calls" notification setting silences the ring and the call screen, but
+        // the call is still answered by the provider: the caller hears it ring out until the
+        // provider's timeout sends it to voicemail. No dialog, no notification, no microphone.
+        if (!Settings(appContext).incomingCallNotificationsEnabled()) {
+            note("a call from ${caller.ifBlank { "an unknown caller" }} for $did on ${line.account} was not announced (incoming-call notifications are off)")
+            // Send 180 so the caller hears ringing, then let the provider timeout handle it.
+            runCatching {
+                line.send(SipMessage.response(message, 180, "Ringing", line.newTag()))
+            }
+            return
+        }
         val dialog = IncomingDialog(line, message, offer, caller, did, line.newTag(), newMedia())
         ringing = dialog
         runCatching { line.send(SipMessage.response(message, 180, "Ringing", dialog.tag)) }
         _incoming.value = Incoming(caller, did, line.account)
         note("call from ${caller.ifBlank { "an unknown caller" }} for $did on ${line.account}")
-        IncomingAlerts.ringing(appContext, caller, did)
+        IncomingAlerts.ringing(
+            appContext,
+            caller = labelForNumber(caller),
+            did = labelForNumber(did),
+        )
         // Tell the platform as well. Telecom then owns audio routing for this call and shows it,
         // which is the only way the speaker toggle and a Bluetooth headset have anything to act
         // on. A refusal is logged rather than swallowed, since it costs the call its system
@@ -986,6 +1017,24 @@ class Voice(
         note("API credentials removed")
     }
 
+    /**
+     * Returns the app to the state it was in on first launch.
+     *
+     * The account is the one on the app's Settings page, so the reset clears that account's
+     * credentials as well as the call-side setup: chosen numbers, live lines and the first-run
+     * flag all go, and the app is back to asking for credentials. That is the plain meaning of
+     * "reset", and it is anchored to the credentials section where the account lives.
+     */
+    fun resetToOutOfBox() {
+        settings.enabledLines = emptySet()
+        _enabledLines.value = emptySet()
+        settings.linesConfirmed = false
+        settings.lineServerPins = emptyMap()
+        stopAnswering()
+        clearApi()
+        note("app reset to its original state; credentials removed")
+    }
+
     fun loadAccounts() {
         scope.launch {
             _accountState.value = AccountListState.Loading
@@ -998,6 +1047,22 @@ class Voice(
                 val reason = describe(fault)
                 _accountState.value = AccountListState.Failed(reason)
                 note("could not list sub-accounts: $reason")
+            }
+        }
+    }
+
+    /**
+     * Reads the provider's POP list into [_servers], so a page's pickers have choices even
+     * before any line has registered. Idempotent: re-reading replaces the list.
+     */
+    fun loadServers() {
+        scope.launch {
+            try {
+                val list = api.servers()
+                _servers.value = list
+                note("${list.size} POP server(s) on this VoIP.ms account")
+            } catch (fault: Exception) {
+                note("could not load the POP servers: ${describe(fault)}")
             }
         }
     }
@@ -1025,10 +1090,22 @@ class Voice(
                     _fetchError.value = describe(fault)
                     note("could not list sub-accounts: ${describe(fault)}")
                 }
+                // The POP list is what the Numbers and Lines pickers offer. It used to arrive
+                // only with a registration, so a page opened before any line was up offered a
+                // dropdown with no choices. Read it with the account so the options are always
+                // there.
+                try {
+                    val servers = api.servers()
+                    _servers.value = servers
+                    note("${servers.size} POP server(s) on this account")
+                } catch (fault: Exception) {
+                    note("could not load the POP servers: ${describe(fault)}")
+                }
                 try {
                     val list = api.dids()
                     _dids.value = list
                     cacheDids(list)
+                    publishAnsweredNumbers()
                     publishReadiness()
                     // The list arriving is what a launch may have been waiting for. Without this
                     // the restore never happened until the next launch.
@@ -1036,9 +1113,9 @@ class Voice(
                     settings.checkedAt = System.currentTimeMillis()
                     _checkedAt.value = settings.checkedAt
                     note("${list.size} number(s) on this account")
-                    // Anything still selected that has gone deserves saying out loud rather
-                    // than quietly ringing nothing.
-                    val gone = settings.selectedDids - list.map { it.number }.toSet()
+                    // Anything on an enabled line that has gone deserves saying out loud
+                    // rather than quietly ringing nothing.
+                    val gone = settings.enabledLines - list.mapNotNull { it.routedAccount?.lowercase() }.toSet()
                     if (gone.isNotEmpty()) note("no longer on the account: ${gone.joinToString(", ")}")
                 } catch (fault: Exception) {
                     _fetchError.value = describe(fault)
@@ -1047,25 +1124,22 @@ class Voice(
             } finally {
                 _fetching.value = false
             }
-            // If the portal moved a chosen number to a different sub-account, the lines have
+            // If the portal moved an enabled line's numbers elsewhere, the lines have
             // to follow, or the phone keeps answering a line the number no longer reaches.
-            if (_fetchError.value == null && settings.selectedDids.isNotEmpty()) {
-                val implied = _dids.value
-                    .filter { it.number in settings.selectedDids }
-                    .mapNotNull { it.routedAccount }
-                    .toSet()
-                val registered = _activeLines.value.map { it.account }.toSet()
+            if (_fetchError.value == null && settings.enabledLines.isNotEmpty()) {
+                val implied = settings.enabledLines
+                val registered = _activeLines.value.map { it.account.lowercase() }.toSet()
                 if (implied != registered) {
-                    note("the routing of a chosen number changed; reconciling the lines")
+                    note("the routing of an enabled line changed; reconciling the lines")
                     answerOnSelected()
                     return@launch
                 }
             }
-            // "None of the chosen numbers routes to a sub-account" was true only because
+            // "None of the enabled lines routes to a sub-account" was true only because
             // the list had not arrived yet, so it must not outlive the list.
             if (_fetchError.value == null) {
                 if (_provision.value is ProvisionState.Failed) _provision.value = ProvisionState.Idle
-                if (settings.selectedDids.isNotEmpty() && _activeLines.value.isEmpty()) {
+                if (settings.enabledLines.isNotEmpty() && _activeLines.value.isEmpty()) {
                     answerOnSelected()
                 }
             }
@@ -1316,10 +1390,32 @@ class Voice(
         if (cached.isEmpty() || _activeLines.value.isNotEmpty()) return false
         val lines = cached.map { entry -> startLine(entry.account, entry.subId, entry.credentials) }
         _activeLines.value = lines
+        // The POP verdict is about where the line is configured to connect, and a line
+        // restored from the cache is configured by its saved host. Resolve that host to a
+        // POP through the server list so the verdict renders on a cold start too, instead
+        // of sitting on "POP not checked yet" until the account is next read. Read the list
+        // in a launch: startFromCache runs on the main thread, and the POP rows are not on
+        // the critical path that the cache exists to shorten.
+        if (_servers.value.isEmpty()) {
+            scope.launch {
+                _servers.value = runCatching { api.servers() }.getOrDefault(emptyList())
+                publishResolvedPops(lines)
+            }
+        } else {
+            publishResolvedPops(lines)
+        }
         publishReadiness()
         VoiceService.start(appContext)
         note("registering ${lines.size} line(s) from the saved credentials")
         return true
+    }
+
+    private fun publishResolvedPops(lines: List<Line>) {
+        val servers = _servers.value
+        lines.forEach { line ->
+            val pop = servers.firstOrNull { it.hostname.equals(line.credentials.host, true) }?.pop
+            _resolvedPop.update { it + (line.account.lowercase() to pop) }
+        }
     }
 
     private fun sameCredentials(a: SipCredentials, b: SipCredentials): Boolean =
@@ -1386,12 +1482,12 @@ class Voice(
         return line
     }
 
-    /** Re-registers the chosen numbers after a restart, because a phone should not need a tap. */
+    /** Re-registers the enabled lines after a restart, because a phone should not need a tap. */
     fun startIfConfigured() {
         // "Nothing to restore" is not "starting". Leaving the flag set put a modal loading
-        // dialog in front of an app with no numbers chosen, which looked like a hung app and
+        // dialog in front of an app with no lines enabled, which looked like a hung app and
         // was: nothing was ever going to clear it.
-        if (!settings.numbersConfirmed || settings.selectedDids.isEmpty() ||
+        if (!settings.linesConfirmed || settings.enabledLines.isEmpty() ||
             _activeLines.value.isNotEmpty()
         ) {
             _starting.value = false
@@ -1513,13 +1609,108 @@ class Voice(
         settings.didCache = array.toString()
     }
 
-    /** Saves the chosen numbers. Nothing else in the app decides which calls it answers. */
-    fun selectDids(numbers: Set<String>) {
-        settings.selectedDids = numbers
+    /**
+     * Saves the lines this phone answers on, then re-registers to match.
+     *
+     * Nothing else in the app decides which calls it answers. Each enabled line is a
+     * sub-account registration; a line with no enabled status is released.
+     */
+    fun setEnabledLines(lines: Set<String>) {
+        settings.enabledLines = lines
         // Published as state as well as saved, so the list of calls recomposes instead of
         // waiting for something else to happen to it.
-        _selectedDids.value = numbers
-        note("answering ${numbers.size} number(s)")
+        _enabledLines.value = lines
+        publishAnsweredNumbers()
+        note("answering on ${lines.size} line(s)")
+        answerOnSelected()
+    }
+
+    /**
+     * The numbers that ring on this phone right now: the DIDs routed to an enabled line.
+     *
+     * This is what the call-history filter and the status counts use. It derives from
+     * [enabledLines], so a line that is turned off drops out of history with it. Recomputed
+     * whenever the DID list or the enabled lines change.
+     */
+    private val _answeredNumbers = MutableStateFlow(
+        _dids.value.filter { it.routedAccount?.lowercase() in _enabledLines.value }.map { it.number }.toSet()
+    )
+    val answeredNumbers: StateFlow<Set<String>> = _answeredNumbers
+
+    private fun publishAnsweredNumbers() {
+        _answeredNumbers.value = _dids.value
+            .filter { it.routedAccount?.lowercase() in _enabledLines.value }
+            .map { it.number }
+            .toSet()
+    }
+
+    /**
+     * Saves one DID's local display name, on this device only.
+     *
+     * Written to settings and published as state together, so the screen updates the moment
+     * it is saved rather than on the next visit.
+     */
+    fun setDidLocalName(did: String, name: String) {
+        val clean = name.trim()
+        settings.didLocalNames = if (clean.isBlank()) {
+            settings.didLocalNames - did
+        } else {
+            settings.didLocalNames + (did to clean)
+        }
+        _didLocalNames.value = settings.didLocalNames
+        note("$did renamed locally to ${clean.ifBlank { "nothing" }}")
+    }
+
+    /** Same contract as [setDidLocalName], for a sub-account keyed by its SIP account name. */
+    fun setSubAccountLocalName(account: String, name: String) {
+        val clean = name.trim()
+        settings.subAccountLocalNames = if (clean.isBlank()) {
+            settings.subAccountLocalNames - account
+        } else {
+            settings.subAccountLocalNames + (account to clean)
+        }
+        _subAccountLocalNames.value = settings.subAccountLocalNames
+        note("$account renamed locally to ${clean.ifBlank { "nothing" }}")
+    }
+
+    /** Switches between showing friendly names and showing the underlying numbers too. */
+    fun setNamesOnly(value: Boolean) {
+        settings.namesOnly = value
+        _namesOnly.value = value
+        note(if (value) "numbers are hidden behind their names" else "numbers are shown again")
+    }
+
+    /**
+     * The name to show for a DID: its local name if set, else the provider's description,
+     * else the pretty number. Local names never leave this device, so this is the one label
+     * every screen should use.
+     */
+    fun displayNameFor(did: Did): String = displayNameForNumber(did.number, did.description)
+
+    /**
+     * The name to show for a number that is not in the parsed DID list (a store row, a call
+     * record): its local name if set, else the pretty number.
+     */
+    fun displayNameForNumber(number: String, providerDescription: String = ""): String =
+        _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
+            ?: providerDescription.ifBlank { prettyNumber(number) }
+
+    /**
+     * The label to show for a number, honoring the "names only" privacy setting.
+     *
+     * With names only on, a number with a local name or a provider description shows that
+     * name and nothing else; the number appears only when nothing names it. With names only
+     * off, the name and the number are both shown, which is what the app showed before the
+     * setting existed. This is the same resolver Contacts will feed names into later.
+     */
+    fun labelForNumber(number: String, providerDescription: String = ""): String {
+        val name = _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
+            ?: providerDescription.takeIf { it.isNotBlank() }
+        return if (_namesOnly.value) {
+            name ?: prettyNumber(number)
+        } else {
+            listOfNotNull(prettyNumber(number), name).joinToString(" · ")
+        }
     }
 
     /**
@@ -1561,10 +1752,10 @@ class Voice(
                     "read ${records.size} record(s) for $shown, asked ${window.from}..${window.to}; " +
                         "${stored.size} in the store",
                 )
-                // Nothing is dropped without a word. A record that names none of the chosen
-                // numbers is not shown, and this is how that stays visible.
+                // Nothing is dropped without a word. A record that names none of the enabled
+                // lines' numbers is not shown, and this is how that stays visible.
                 val elsewhere = records.count { record ->
-                    !mentionsOurNumber(numbersOf(record), settings.selectedDids)
+                    !mentionsOurNumber(numbersOf(record), _answeredNumbers.value)
                 }
                 if (elsewhere > 0) note("$elsewhere record(s) named no chosen number, not shown")
             } catch (fault: Exception) {
@@ -1620,40 +1811,33 @@ class Voice(
     /**
      * The whole front door in one call.
      *
-     * The chosen numbers decide which sub-accounts have to be registered, and several can
+     * The enabled lines decide which sub-accounts have to be registered, and several can
      * be live at once because the provider keeps a binding per sub-account. So this
-     * prepares and registers every distinct sub-account the chosen numbers route to, and
-     * stops any line whose number is no longer chosen.
+     * prepares and registers every enabled line, and stops any line that is no longer
+     * enabled.
      */
     fun answerOnSelected() {
         scope.launch {
             try {
-                val wanted = settings.selectedDids
-                // An empty selection is a decision, not an error: it means answer nothing,
+                val wanted = settings.enabledLines
+                // An empty set is a decision, not an error: it means answer nothing,
                 // so every binding is released rather than a complaint about the tap.
                 if (wanted.isEmpty()) {
                     stopAnswering()
                     return@launch
                 }
-                _provision.value = ProvisionState.Working("checking the numbers")
+                _provision.value = ProvisionState.Working("checking the lines")
                 if (_accounts.value.isEmpty()) _accounts.value = api.subAccounts()
                 if (_dids.value.isEmpty()) {
                     _dids.value = api.dids()
                     cacheDids(_dids.value)
                 }
-                val routed = _dids.value
-                    .filter { it.number in wanted }
-                    .mapNotNull { it.routedAccount }
-                    .distinct()
-                if (routed.isEmpty()) {
-                    throw SipFault("none of the chosen numbers routes to a sub-account")
-                }
-                val subs = routed.mapNotNull { name ->
+                val subs = wanted.mapNotNull { name ->
                     _accounts.value.firstOrNull { it.account.equals(name, ignoreCase = true) }
                 }
-                if (subs.isEmpty()) throw SipFault("none of those sub-accounts is on the account list")
+                if (subs.isEmpty()) throw SipFault("none of the enabled lines is on the account list")
 
-                // A line registers on the POP of the number it answers; when several chosen
+                // A line registers on the POP of the number it answers; when several enabled
                 // numbers share a sub-account and disagree, there is no single right answer
                 // and the fallback below says so by prompting the caller to pick.
                 val popsByAccount = wantedPops()
@@ -1666,15 +1850,28 @@ class Voice(
                 _servers.value = servers
                 for (sub in subs) {
                     _provision.value = ProvisionState.Working("finding the SIP password")
+                    // A pin on the Lines page decides where this line connects, which also
+                    // resolves a fan-in whose numbers disagree. Blank means automatic: the
+                    // numbers' assigned POP when they agree, else the old fallback.
+                    val pin = settings.lineServerPins[sub.account.lowercase()].orEmpty()
                     val accountPops = popsByAccount[sub.account.lowercase()].orEmpty()
-                    // A sub-account whose chosen numbers name a single POP registers on that
-                    // POP when no server was typed. Several POPs is the ambiguous case: the
-                    // line cannot match them all, so it is left to the old automatic fallback.
-                    val pop = accountPops.singleOrNull()
-                    if (accountPops.size > 1) {
+                    val pop = pin.ifBlank { accountPops.singleOrNull() }
+                    if (pin.isBlank() && accountPops.size > 1) {
                         note("${sub.account}: the chosen numbers name POPs ${accountPops.joinToString(", ")}, so this line cannot match them all")
                     }
                     val credentials = credentialsFor(sub, servers, pop)
+                    // The POP verdict is about where the line is configured to connect, so it is
+                    // known as soon as the pin or the numbers say so, before (or without) a wire
+                    // registration. Publish it here rather than waiting for checkProviderFor,
+                    // which is rate-limited and needs the line registered.
+                    val resolvedHost = Provisioning.chooseServerForPop(pop ?: "", servers)
+                        ?: credentials.host
+                    _resolvedPop.update {
+                        it + (sub.account.lowercase() to
+                            (resolvedHost?.let { host ->
+                                servers.firstOrNull { s -> s.hostname.equals(host, true) }?.pop
+                            }))
+                    }
                     val existing = _activeLines.value.firstOrNull { it.subId == sub.id }
                     if (existing != null) {
                         // Reconciliation: only a line whose credentials actually moved is
@@ -1693,20 +1890,20 @@ class Voice(
                     _provision.value = ProvisionState.Working("registering")
                     keep += lineLock.withLock { startLine(sub.account, sub.id, credentials) }
                 }
-                // A binding is a resource, so a line whose number is no longer chosen is
+                // A binding is a resource, so a line that is no longer enabled is
                 // stopped rather than left registered for nobody.
                 _activeLines.value.filterNot { it in keep }.forEach { it.stop() }
                 _activeLines.value = keep
                 writeSipCache(keep)
                 publishReadiness()
                 VoiceService.start(appContext)
-                settings.numbersConfirmed = true
-                note("answering ${wanted.size} number(s) on ${keep.size} sub-account(s)")
+                settings.linesConfirmed = true
+                note("answering on ${wanted.size} line(s)")
                 // The selection can change while this runs, in which case what was
                 // registered is no longer what is chosen. Reconcile once more rather than
                 // leaving a line up for a number nobody picked.
-                if (settings.selectedDids != wanted) {
-                    note("the chosen numbers changed during registration; reconciling")
+                if (settings.enabledLines != wanted) {
+                    note("the enabled lines changed during registration; reconciling")
                     answerOnSelected()
                 }
                 _provision.value = ProvisionState.Idle
@@ -1736,12 +1933,78 @@ class Voice(
         }
     }
 
+    /**
+     * Saves which POP each line should connect to, then re-registers once.
+     *
+     * Blank is automatic: the line registers on the POP its chosen numbers are assigned to
+     * when they agree, and falls back to the old order when they do not. A pin is how a
+     * line is told where to connect even when its numbers disagree, which is the fan-in
+     * case this page exists to manage.
+     */
+    fun applyLinePins(pins: Map<String, String>) {
+        scope.launch {
+            settings.lineServerPins = pins
+            restartLines()
+        }
+    }
+
+    /**
+     * Writes each number's incoming POP to the provider, then re-reads the account and
+     * re-registers.
+     *
+     * This is the Numbers page's single Apply: the per-number selectors are just drafts until
+     * this is pressed, and the writes run serially in one pass rather than per control. Only
+     * numbers whose POP actually changed are written. Each number's calls then enter where
+     * this phone registers.
+     */
+    fun applyDidPops(targets: Map<String, String>) {
+        scope.launch {
+            val wanted = targets
+                .mapNotNull { (number, pop) ->
+                    val current = _dids.value.firstOrNull { it.number == number }?.pop.orEmpty()
+                    pop.trim().takeIf { it.isNotBlank() && it != current }?.let { number to it }
+                }
+            if (wanted.isEmpty()) {
+                note("no incoming POP changes to write")
+                return@launch
+            }
+            var moved = 0
+            var refused = 0
+            for ((number, pop) in wanted) {
+                val ok = runCatching { api.setDidPop(number, pop) }.getOrDefault(false)
+                if (ok) moved++ else refused++
+            }
+            if (moved > 0) note("moved $moved number(s) so incoming calls enter on the chosen POPs")
+            if (refused > 0) note("$refused number(s) refused the POP change")
+            if (moved > 0 || refused > 0) runCatching { refreshAccount() }
+            restartLines()
+        }
+    }
+
     fun stopAnswering() {
         _activeLines.value.forEach { it.stop() }
         _activeLines.value = emptyList()
         publishReadiness()
         VoiceService.stop(appContext)
         note("stopped answering; every registration was released")
+    }
+
+    /**
+     * Points a DID at a destination (a line, voicemail, or none), then re-reads the account.
+     *
+     * This is the write behind the Numbers page's routing selector. It changes where calls to
+     * this number go at the provider, so the number list is re-read afterwards to reflect it.
+     */
+    fun setDidRouting(did: String, routing: String) {
+        scope.launch {
+            val ok = runCatching { api.setDidRouting(did, routing) }.getOrDefault(false)
+            if (ok) {
+                note("$did now routes to ${routing.ifBlank { "nothing" }}")
+                refreshAccount()
+            } else {
+                note("could not change where $did routes")
+            }
+        }
     }
 
     /**
@@ -1784,11 +2047,9 @@ class Voice(
         // from our own test, which belongs in the portal, not in the code.
         val status = runCatching { api.registrationStatus(working.account) }.getOrNull()
             ?: RegistrationStatus(false, null, null, null, null)
-        val host = settings.serverOverride.ifBlank {
-            popForLine?.let { pop -> Provisioning.chooseServerForPop(pop, servers) }
-                ?: Provisioning.chooseServer(status, servers)
-                ?: throw SipFault("no SIP server could be found for ${sub.account}")
-        }
+        val host = Provisioning.chooseServerForPop(popForLine ?: "", servers)
+            ?: Provisioning.chooseServer(status, servers)
+            ?: throw SipFault("no SIP server could be found for ${sub.account}")
         // The account decides this, not a toggle. A sub-account with Encrypted SIP Traffic on
         // registers over TLS; registering it over UDP succeeds and then cannot take a call,
         // because the provider will not deliver over a transport the account does not allow.
@@ -1803,12 +2064,17 @@ class Voice(
     /**
      * The POPs the currently chosen numbers are assigned to, grouped by lower-case sub-account.
      *
-     * This is the automatic default for the server field: each line registers on this POP,
-     * resolved through the provider's server list. Empty means no chosen number names a POP.
+     * This is the automatic default for the server field: each line registers on its numbers'
+     * POP, resolved through the provider's server list. Empty means no chosen number names a
+     * POP.
      */
     private fun wantedPops(): Map<String, Set<String>> = _dids.value
-        .filter { it.number in settings.selectedDids }
-        .mapNotNull { did -> did.routedAccount?.let { it.lowercase() to did.pop } }
+        .filter { it.routedAccount?.lowercase() in settings.enabledLines }
+        .mapNotNull { did ->
+            // A number's assigned POP is where its calls enter, and that is what the Numbers
+            // page writes with setDIDPOP.
+            did.routedAccount?.let { it.lowercase() to did.pop }
+        }
         .filter { it.second.isNotBlank() }
         .groupBy({ it.first }, { it.second })
         .mapValues { it.value.toSet() }
@@ -1849,26 +2115,28 @@ class Voice(
                 // Keep the list for the POP rows, so a registrar host resolves to a POP truthfully.
                 _servers.value = servers
 
-                // The line answers the numbers on this sub-account; when they name a single
-                // POP that is the automatic server, resolved through the provider's list. The
-                // override, the provider's registration status, the recommended POP and the
-                // first in the list are the fallbacks in that order.
+                // The line answers the numbers on this sub-account. A pin on the Lines page
+                // decides where this line connects; otherwise the automatic default is the
+                // numbers' assigned POP, resolved through the provider's server list. When
+                // several chosen numbers on one sub-account disagree, there is no single
+                // right answer and the fallback comes from the old order instead.
                 val accountPops = wantedPops()[sub.account.lowercase()].orEmpty()
-                val popForLine = accountPops.singleOrNull()
-                val override = settings.serverOverride
+                val pin = settings.lineServerPins[sub.account.lowercase()].orEmpty()
+                val popForLine = pin.ifBlank { accountPops.singleOrNull().orEmpty() }
+                val pinnedHost = popForLine.takeIf { it.isNotBlank() }
+                    ?.let { Provisioning.chooseServerForPop(it, servers) }
                 val source = when {
-                    override.isNotBlank() -> "the server you typed"
-                    popForLine != null && servers.any { it.pop == popForLine } -> "the POP the number is assigned to"
+                    pinnedHost != null && (pin.isNotBlank() || accountPops.size == 1) ->
+                        if (pin.isNotBlank()) "the POP pinned for this line"
+                        else "the POP the number is assigned to"
                     status.serverHostname != null -> "the provider's registration status"
                     servers.any { it.recommended } -> "the POP the provider recommends"
                     servers.isNotEmpty() -> "the first POP the provider listed"
                     else -> "nothing: no server could be found"
                 }
-                val host = override.ifBlank {
-                    popForLine?.let { pop -> Provisioning.chooseServerForPop(pop, servers) }
-                        ?: Provisioning.chooseServer(status, servers)
-                        ?: throw SipFault("no SIP server could be found; type one above and try again")
-                }
+                val host = pinnedHost
+                    ?: Provisioning.chooseServer(status, servers)
+                    ?: throw SipFault("no SIP server could be found; type one above and try again")
 
                 val tls = settings.useTls
                 val result = Provisioning.credentials(sub, known, host, settings.portFor(tls), tls)
