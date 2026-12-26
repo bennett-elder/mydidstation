@@ -90,6 +90,19 @@ class NamesOnlyTest {
     }
 
     @Test
+    fun `a number-only label resolves the account name from the pulled-down DID list`() {
+        // Seed the DID cache the way an updated app would (the old version wrote it, the new
+        // version restores it), with the account-level description/note already present.
+        val cache = "[{\"did\":\"5551234567\",\"description\":\"MIAMI, FL\",\"note\":\"Home phone\",\"routing\":\"account:100001_VoIP\",\"voicemail\":\"\",\"dialtime\":0,\"pop\":\"16\"}]"
+        val settings = VoiceSettings(RuntimeEnvironment.getApplication(), FakeBox())
+        settings.didCache = cache
+        val restored = Voice(RuntimeEnvironment.getApplication(), settings)
+        // The label is given only the number, as the Texts list and call history do, and it
+        // still resolves the account's own name without any local edit.
+        assertEquals("Home phone", restored.labelForNumber("5551234567"))
+    }
+
+    @Test
     fun `names only off shows the number and the name`() {
         voice.setDidLocalName("5551234567", "Kitchen")
         voice.setNamesOnly(false)
