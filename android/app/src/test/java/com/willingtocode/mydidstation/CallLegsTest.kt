@@ -1,6 +1,7 @@
 package com.willingtocode.mydidstation
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,5 +140,24 @@ class CallLegsTest {
         // line it arrived on.
         assertTrue("100000_in" in rows.first().accounts)
         assertTrue("100000_out" in rows.first().accounts)
+    }
+
+    @Test
+    fun `a fan-in call on one number is not found by the sibling number on the same account`() {
+        // Home and Work both route to the same sub-account (a fan-in). A call taken on Home
+        // mentions Home's number on our side; Work's number is nowhere in the row. Filtering
+        // by the number (the fix) must not leak it to Work, even though both share the account.
+        val rows = collapseLegs(
+            listOf(
+                leg("2026-11-10 08:48:29", "15559876543", "Outbound - Customer", 4, account = "100000_VoIP"),
+                leg("2026-11-10 08:48:29", "15551234567", "Inbound - Local Caller", 4, account = "100000_VoIP"),
+            ),
+        )
+        val row = rows.first()
+        // The row's own legs mention Home (5551234567) on the inbound leg.
+        assertTrue(mentionsOurNumber(row.numbers, setOf("5551234567")))
+        // Work (5551112222) is a different DID on the same sub-account, and this call is not
+        // its call. The account-scoped filter would have matched it; the number-scoped one must not.
+        assertFalse(mentionsOurNumber(row.numbers, setOf("5551112222")))
     }
 }

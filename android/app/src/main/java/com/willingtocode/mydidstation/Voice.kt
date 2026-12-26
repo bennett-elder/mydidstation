@@ -1529,6 +1529,10 @@ class Voice(
             }
             if (out.isNotEmpty()) {
                 _dids.value = out
+                // The restored list is what the history gate reads: published here so a
+                // cold start with a saved configuration does not claim "no line is enabled"
+                // until the next account refresh.
+                publishAnsweredNumbers()
                 publishReadiness()
                 note("${out.size} number(s) from the saved list")
             }

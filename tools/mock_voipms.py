@@ -228,10 +228,17 @@ SERVERS = [
 REGISTRATIONS = {}
 
 # Call records. The first pair shares a timestamp and duration because the provider records
-# one leg per side of a call, which is what the app folds into a single row.
+# one leg per side of a call, which is what the app folds into a single row. The dates are
+# relative to now so they fall inside the window the app asks for (yesterday..tomorrow); a
+# record pinned to a fixed date reads as an empty history the moment it ages out.
+def _when(days_ago, hours=9, minutes=41, seconds=12):
+    d = datetime.now() - timedelta(days=days_ago)
+    return d.replace(hour=hours, minute=minutes, second=seconds).strftime("%Y-%m-%d %H:%M:%S")
+
+
 CALLS = [
     {
-        "date": "2026-11-10 09:41:12",
+        "date": _when(0),
         "destination": "5551234567",
         "disposition": "answered",
         "description": "Outbound - Customer",
@@ -241,7 +248,7 @@ CALLS = [
         "callerid": "5551234567",
     },
     {
-        "date": "2026-11-10 09:41:12",
+        "date": _when(0),
         "destination": "15551110001",
         "disposition": "answered",
         "description": "Inbound - Local Caller",
@@ -252,7 +259,7 @@ CALLS = [
         "callerid": "\"Mock Caller\" <15551110001>",
     },
     {
-        "date": "2026-11-10 08:20:05",
+        "date": _when(0, hours=8, minutes=20, seconds=5),
         "destination": "5551112222",
         "disposition": "noanswer",
         "description": "Inbound - Local Caller",
@@ -262,7 +269,7 @@ CALLS = [
         "callerid": "15551110002",
     },
     {
-        "date": "2026-11-09 16:03:44",
+        "date": _when(1, hours=16, minutes=3, seconds=44),
         "destination": "15551110003",
         "disposition": "busy",
         "description": "Outbound - Customer",
