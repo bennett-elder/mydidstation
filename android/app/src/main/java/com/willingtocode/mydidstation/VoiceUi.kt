@@ -398,13 +398,8 @@ internal fun HistoryPage(
         pathfinder.loadCalls()
     }
 
-    val dids by pathfinder.dids.collectAsState()
     val filterDids by pathfinder.callableDids.collectAsState()
     var fromDid by remember { mutableStateOf<String?>(null) }
-    // A DID answers on a sub-account, and the CDR row names that sub-account.
-    val accountOf = remember(dids, fromDid) {
-        fromDid?.let { chosen -> dids.firstOrNull { it.number == chosen }?.routedAccount }
-    }
     // The numbers on enabled lines, and nothing else. A record is this phone's history when it
     // names one of them. The account a record mentions is not evidence about which line a
     // call used: an account covers every line under it, and trusting it kept a dropped
@@ -418,12 +413,16 @@ internal fun HistoryPage(
             mentionsOurNumber(row.numbers, answeredNumbers)
         }
     }
-    val shown = remember(rows, accountOf) {
-        if (accountOf == null) {
+    // Narrowing to one number is number-scoped, not account-scoped. The provider's CDR names
+    // only the sub-account per leg, not the specific DID, so filtering on the account made a
+    // fan-in's numbers interchangeable: Home and Work share a sub-account, and either one
+    // showed every call on that sub-account. The row carries every number its legs mention,
+    // so matching the chosen number against those is what actually tells which line it was on.
+    val shown = remember(rows, fromDid) {
+        if (fromDid == null) {
             rows
         } else {
-            // Any leg will do: an inbound call's account is not on the outgoing leg.
-            rows.filter { accountOf.lowercase() in it.accounts }
+            rows.filter { mentionsOurNumber(it.numbers, listOfNotNull(fromDid).toSet()) }
         }
     }
     // The list scrolls itself so both ends are reachable. The box handles a drag from the top;
@@ -560,7 +559,7 @@ internal fun HistoryPage(
                         val hidden = rows.size
                         // The filter is per line, so the message has to be per line too. Saying
                         // "this phone" there reads as a claim about the whole account.
-                        val where = if (accountOf == null) "this phone" else "that line"
+                        val where = if (fromDid == null) "this phone" else "that line"
                         val read = collapseLegs(calls.records).size
                         Text(
                             when {
@@ -568,7 +567,7 @@ internal fun HistoryPage(
                                 // Records arrived on numbers that are not chosen here. Saying
                                 // "no calls" would hide the difference between a quiet day and
                                 // a number that was dropped.
-                                accountOf == null ->
+                                fromDid == null ->
                                     "$read calls read, none on the numbers chosen here."
                                 calls.window.isBlank() -> "No calls on $where."
                                 else -> "No calls on $where between ${calls.window}."
