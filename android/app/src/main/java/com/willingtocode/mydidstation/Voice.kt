@@ -1725,10 +1725,15 @@ class Voice(
         number: String,
         providerDescription: String,
         providerNote: String,
-    ): String = _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
-        ?: providerNote.takeIf { it.isNotBlank() }
-        ?: providerDescription.takeIf { it.isNotBlank() }
-        ?: ""
+    ): String {
+        val listed = _dids.value.firstOrNull { it.number == number }
+        return _didLocalNames.value[number]?.takeIf { it.isNotBlank() }
+            ?: providerNote.takeIf { it.isNotBlank() }
+            ?: providerDescription.takeIf { it.isNotBlank() }
+            ?: listed?.note?.takeIf { it.isNotBlank() }
+            ?: listed?.description?.takeIf { it.isNotBlank() }
+            ?: ""
+    }
 
     /**
      * Asks the provider what it recorded for today's calls.
