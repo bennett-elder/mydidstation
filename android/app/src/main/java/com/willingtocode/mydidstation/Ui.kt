@@ -178,6 +178,9 @@ private fun SyncStatus(
     // True while this screen's own pull is running. A pull draws its own indicator, so the
     // corner one stands down: two spinners for one pass said the same thing twice.
     pull: Boolean = false,
+    // A failure message (an unreachable provider) reads as an error, not as the ordinary
+    // "next in" status, so it gets the error colour rather than the default on-surface one.
+    error: Boolean = false,
 ) {
     val context = LocalContext.current
     var nextAt by remember { mutableStateOf<Long?>(null) }
@@ -244,7 +247,12 @@ private fun SyncStatus(
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
             }
-            Text(text, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (error) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -570,7 +578,7 @@ fun VoicemailScreen(container: Container, onOpen: (String, String) -> Unit) {
         try {
             container.sync.refreshMailboxes()
         } catch (e: Exception) {
-            status = e.message ?: "could not reach VoIP.ms"
+            status = humanFailure(e)
         }
         rows = withContext(Dispatchers.IO) { container.store.mailboxes() }
         loaded = true
@@ -786,7 +794,7 @@ fun MailboxScreen(container: Container, mailbox: String, name: String, onBack: (
         try {
             container.sync.refreshVoicemails(mailbox)
         } catch (e: Exception) {
-            status = e.message ?: "could not reach VoIP.ms"
+            status = humanFailure(e)
         }
         rows = withContext(Dispatchers.IO) { container.store.voicemails(mailbox) }
         plan = container.sync.voicemailLookBackPlan(mailbox)
@@ -1474,6 +1482,7 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
     // Bumped when a pull re-arms the background clock, so the countdown re-reads it.
     var scheduleRevision by remember { mutableStateOf(0L) }
     var status by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf(false) }
     // Read once, off the main thread. Null until it arrives, which is why every use below is
     // written to tolerate it.
     var home by remember { mutableStateOf<HomeSettings?>(null) }
@@ -1543,8 +1552,10 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
                         }
                         status = "Refreshed ${plural(rows.size, "number")}, $added new in " +
                             durationText(System.currentTimeMillis() - started)
+                        statusError = false
                     } catch (e: Exception) {
-                        status = e.message ?: "refresh failed"
+                        status = humanFailure(e)
+                        statusError = true
                     } finally {
                         // A pull abandoned by leaving the screen used to leave the indicator
                         // spinning with no work behind it.
@@ -1559,7 +1570,7 @@ fun DidListScreen(container: Container, onOpen: (String) -> Unit) {
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize()) {
-                item { SyncStatus(container, status, scheduleRevision, pull = refreshing) }
+                item { SyncStatus(container, status, scheduleRevision, pull = refreshing, error = statusError) }
                 if (!configured) {
                     item {
                         Text(
@@ -1634,6 +1645,7 @@ fun ConversationsScreen(
     var rows by remember { mutableStateOf<List<ConvRow>>(emptyList()) }
     var refreshing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf(false) }
     var older by remember { mutableStateOf(LookBack(days = 0, more = false)) }
     var loadingOlder by remember { mutableStateOf(false) }
 
@@ -1707,8 +1719,10 @@ fun ConversationsScreen(
                         reload()
                         status = "Refreshed, $added new in " +
                             durationText(System.currentTimeMillis() - started)
+                        statusError = false
                     } catch (e: Exception) {
-                        status = e.message ?: "refresh failed"
+                        status = humanFailure(e)
+                        statusError = true
                     } finally {
                         refreshing = false
                     }
@@ -1717,7 +1731,7 @@ fun ConversationsScreen(
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize()) {
-                item { SyncStatus(container, status, pull = refreshing) }
+                item { SyncStatus(container, status, pull = refreshing, error = statusError) }
                 item {
                     // The number these conversations belong to, now the bar names the app.
                     Text(

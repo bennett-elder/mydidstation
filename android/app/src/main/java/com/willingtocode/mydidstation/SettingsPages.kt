@@ -613,6 +613,16 @@ private fun LinesPage(container: Container, onOpenVoice: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            accountState is AccountListState.Failed -> {
+                val reason = (accountState as AccountListState.Failed).reason
+                Text(
+                    // A failed read is not an empty account, so the page says that
+                    // instead of pretending the sub-accounts do not exist.
+                    "Could not reach VoIP.ms to list the sub-accounts ($reason)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             else -> Text(
                 "No sub-accounts on this account yet.",
                 style = MaterialTheme.typography.bodySmall,

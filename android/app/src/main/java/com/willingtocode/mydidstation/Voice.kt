@@ -270,6 +270,10 @@ class Voice(
     private val _servers = MutableStateFlow<List<ServerPop>>(emptyList())
     val servers: StateFlow<List<ServerPop>> = _servers
 
+    /** Why the POP list last could not be read, so a picker says so instead of looking empty. */
+    private val _serversError = MutableStateFlow<String?>(null)
+    val serversError: StateFlow<String?> = _serversError
+
     /**
      * The lines this phone answers on, as state.
      *
@@ -1045,7 +1049,7 @@ class Voice(
                 note("${list.size} sub-account(s) on this VoIP.ms account")
             } catch (fault: Exception) {
                 val reason = describe(fault)
-                _accountState.value = AccountListState.Failed(reason)
+                _accountState.value = AccountListState.Failed(humanFailure(fault))
                 note("could not list sub-accounts: $reason")
             }
         }
@@ -1060,8 +1064,10 @@ class Voice(
             try {
                 val list = api.servers()
                 _servers.value = list
+                _serversError.value = null
                 note("${list.size} POP server(s) on this VoIP.ms account")
             } catch (fault: Exception) {
+                _serversError.value = humanFailure(fault)
                 note("could not load the POP servers: ${describe(fault)}")
             }
         }
@@ -1097,8 +1103,10 @@ class Voice(
                 try {
                     val servers = api.servers()
                     _servers.value = servers
+                    _serversError.value = null
                     note("${servers.size} POP server(s) on this account")
                 } catch (fault: Exception) {
+                    _serversError.value = humanFailure(fault)
                     note("could not load the POP servers: ${describe(fault)}")
                 }
                 try {
@@ -1607,7 +1615,7 @@ class Voice(
                     note("the provider has no call records for ${window.first}..${window.second}")
                 } else {
                     val why = describe(fault)
-                    _calls.value = _calls.value.copy(loading = false, error = why)
+                    _calls.value = _calls.value.copy(loading = false, error = humanFailure(fault))
                     note("could not read the calls before ${window.second}: $why")
                 }
             } finally {
@@ -1828,7 +1836,8 @@ class Voice(
                 } else {
                     _calls.value = _calls.value.copy(
                         loading = false,
-                        error = "$shown: $why",
+                        // The person gets a sentence, the log gets the raw detail.
+                        error = humanFailure(fault),
                         window = shown,
                     )
                     note("could not read the call records for $shown: $why")
