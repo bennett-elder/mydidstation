@@ -503,6 +503,16 @@ internal fun HistoryPage(
                 onSelect = { fromDid = it },
                 format = { pathfinder.labelForNumber(it) },
             )
+            // A refresh that failed is shown here, above the list, so it is seen even when
+            // there are rows underneath. The rows already on screen are still true; only the
+            // refresh failed, and sitting at the bottom of a long list said nothing at all.
+            if (calls.error != null && calls.records.isNotEmpty()) {
+                Text(
+                    calls.error.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             when {
                 calls.loading && calls.records.isEmpty() -> {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1235,6 +1245,7 @@ internal fun LinesContent(pathfinder: Voice) {
     val accounts by pathfinder.accounts.collectAsState()
     val localNames by pathfinder.subAccountLocalNames.collectAsState()
     val servers by pathfinder.servers.collectAsState()
+    val serversError by pathfinder.serversError.collectAsState()
     val resolved by pathfinder.resolvedPop.collectAsState()
     val enabledLines by pathfinder.enabledLines.collectAsState()
     val working = provision as? ProvisionState.Working
@@ -1243,7 +1254,14 @@ internal fun LinesContent(pathfinder: Voice) {
     var pins by remember { mutableStateOf(savedPins) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (servers.isEmpty()) {
+        val serversErrorText = serversError
+        if (servers.isEmpty() && serversErrorText != null) {
+            Text(
+                serversErrorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (servers.isEmpty()) {
             Text(
                 "No POP servers loaded yet. They are read with the account.",
                 style = MaterialTheme.typography.bodySmall,
