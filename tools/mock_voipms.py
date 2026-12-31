@@ -326,6 +326,10 @@ STATE = {
     "next_vm": 0,
     "fail_code": 0,
     "fail_remaining": 0,
+    # When on, every API call fails with fail_code until /control/fail or /control/reset
+    # turns it off. That is what a real provider outage does (521s for hours), and it is
+    # the state that must not stop the phone from registering from its saved SIP credentials.
+    "fail_forever": False,
     "delay_ms": 0,
     # How many audio requests still answer `data: "false"` instead of bytes. That is what
     # a real account sends for a recording it cannot serve at that moment, and it succeeds
@@ -629,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
                     "voicemails": STATE["voicemails"],
                     "fail_code": STATE["fail_code"],
                     "fail_remaining": STATE["fail_remaining"],
+                    "fail_forever": STATE["fail_forever"],
                     "delay_ms": STATE["delay_ms"],
                 })
         if route == "/control/voicemail":
@@ -669,9 +674,20 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/control/fail":
             with LOCK:
                 STATE["fail_code"] = int(fields.get("code", 522))
+                # count=0 means fail forever, which is what a real outage does: the API is
+                # down for hours, not for N calls. The app has to keep the phone ringing
+                # from its cached SIP credentials throughout.
+                STATE["fail_forever"] = int(fields.get("count", 1)) == 0
                 STATE["fail_remaining"] = int(fields.get("count", 1))
-            self.log_api(f"control: next {STATE['fail_remaining']} call(s) fail {STATE['fail_code']}")
-            return self.send_json({"fail_code": STATE["fail_code"], "count": STATE["fail_remaining"]})
+            self.log_api(
+                f"control: next {STATE['fail_remaining']} call(s) fail {STATE['fail_code']}"
+                + (" forever" if STATE["fail_forever"] else "")
+            )
+            return self.send_json({
+                "fail_code": STATE["fail_code"],
+                "count": STATE["fail_remaining"],
+                "forever": STATE["fail_forever"],
+            })
         if route == "/control/delay":
             with LOCK:
                 STATE["delay_ms"] = int(fields.get("ms", 0))
@@ -742,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 STATE["fail_code"] = 0
                 STATE["fail_remaining"] = 0
+                STATE["fail_forever"] = False
                 STATE["delay_ms"] = 0
                 STATE["audio_false_remaining"] = 0
                 STATE["strip_list_bodies"] = False
@@ -760,16 +777,18 @@ class Handler(BaseHTTPRequestHandler):
 
         with LOCK:
             delay = STATE["delay_ms"]
-            failing = STATE["fail_remaining"] > 0
-            if failing:
+            failing = STATE["fail_remaining"] > 0 or STATE["fail_forever"]
+            if failing and STATE["fail_remaining"] > 0:
                 STATE["fail_remaining"] -= 1
+                code = STATE["fail_code"]
+            elif failing:
                 code = STATE["fail_code"]
         if delay:
             time.sleep(delay / 1000.0)
         if failing:
             self.log_api(f"{method}: forced failure {code}")
-            if code == 522:
-                return self.send_raw(522, "<html><body>522 origin timeout</body></html>")
+            if code == 521 or code == 522:
+                return self.send_raw(code, "error code: %d" % code)
             return self.send_raw(
                 500,
                 '<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">'
