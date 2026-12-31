@@ -1126,6 +1126,7 @@ class Voice(
             }
             // If the portal moved an enabled line's numbers elsewhere, the lines have
             // to follow, or the phone keeps answering a line the number no longer reaches.
+            // This needs a real answer, so it waits for a successful read.
             if (_fetchError.value == null && settings.enabledLines.isNotEmpty()) {
                 val implied = settings.enabledLines
                 val registered = _activeLines.value.map { it.account.lowercase() }.toSet()
@@ -1136,12 +1137,19 @@ class Voice(
                 }
             }
             // "None of the enabled lines routes to a sub-account" was true only because
-            // the list had not arrived yet, so it must not outlive the list.
+            // the list had not arrived yet, so it must not outlive the list. When the read
+            // failed (an API-outage 521) there is no list to change anything, so the saved
+            // credentials are the best truth there is: a phone must ring through an outage,
+            // not go quiet because the account could not be listed.
             if (_fetchError.value == null) {
                 if (_provision.value is ProvisionState.Failed) _provision.value = ProvisionState.Idle
-                if (settings.enabledLines.isNotEmpty() && _activeLines.value.isEmpty()) {
-                    answerOnSelected()
-                }
+            }
+            // The read failed (an API-outage 521, a number list that would not answer): the
+            // saved SIP credentials are the best truth there is, so the lines are restored
+            // from them rather than left quiet until the API comes back. startIfConfigured
+            // also revives a line whose only fault was a start before the network was up.
+            if (_fetchError.value != null && settings.enabledLines.isNotEmpty()) {
+                startIfConfigured()
             }
         }
     }
@@ -1487,14 +1495,28 @@ class Voice(
         // "Nothing to restore" is not "starting". Leaving the flag set put a modal loading
         // dialog in front of an app with no lines enabled, which looked like a hung app and
         // was: nothing was ever going to clear it.
-        if (!settings.linesConfirmed || settings.enabledLines.isEmpty() ||
-            _activeLines.value.isNotEmpty()
-        ) {
+        if (!settings.linesConfirmed || settings.enabledLines.isEmpty()) {
             _starting.value = false
             return
         }
+        // A line that can still finish registering is being kept. Only a terminal line is
+        // a reason to rebuild: one that failed at start ("no IPv4 address" before the
+        // network was up), or that the provider refused. It is not a reason to stay quiet.
+        val alive = _activeLines.value.filterNot { line ->
+            line.state.value is LineState.Failed || line.state.value is LineState.Stopped
+        }
+        if (alive.isNotEmpty()) {
+            _starting.value = false
+            return
+        }
+        if (_activeLines.value.isNotEmpty()) {
+            note("the saved lines are not live, so the registration is being restored")
+            _activeLines.value.forEach { it.stop() }
+            _activeLines.value = emptyList()
+        }
         // Saved credentials first: no provider call in this path at all, which is the
-        // difference between answering in a second and answering after twenty.
+        // difference between answering in a second and answering after twenty, and the
+        // difference between ringing during an API outage and going quiet.
         if (startFromCache(readSipCache())) {
             _starting.value = false
             return

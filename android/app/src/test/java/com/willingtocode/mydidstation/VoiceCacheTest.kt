@@ -73,6 +73,14 @@ class VoiceCacheTest {
         return pathfinder.dids.value
     }
 
+    private fun awaitActiveLines(pathfinder: Voice): List<Line> {
+        repeat(100) {
+            if (pathfinder.activeLines.value.isNotEmpty()) return pathfinder.activeLines.value
+            Thread.sleep(100)
+        }
+        return pathfinder.activeLines.value
+    }
+
     private val accountsBody =
         """{"status":"success","accounts":[{"id":"99785","account":"100000_VoIP","username":"VoIP","password":"voip@house"}]}"""
 
@@ -110,6 +118,31 @@ class VoiceCacheTest {
         second.startUp()
         Thread.sleep(500)
         assertEquals("launching made a network read", reads, server.requestCount)
+    }
+
+    @Test
+    fun `an api outage restores the saved lines from the sip cache`() {
+        // The phone has answered a line before, so the SIP credentials are on disk and
+        // the line choice was made.
+        settings.linesConfirmed = true
+        settings.enabledLines = setOf("100000_voip")
+        settings.saveSipCache(
+            """[{"account":"100000_VoIP","subId":"99785","host":"10.0.2.2","port":5060,"username":"100000_VoIP","password":"voip@house","expires":3600,"label":"Office","codecs":"ulaw","tls":false}]""",
+        )
+
+        // Every read answers 521, the way the real API has been during an outage: the web
+        // piece is down while the SIP registrar stays up.
+        server.enqueue(MockResponse().setResponseCode(521))
+        server.enqueue(MockResponse().setResponseCode(521))
+        server.enqueue(MockResponse().setResponseCode(521))
+
+        val voice = Voice(app, settings)
+        voice.refreshAccount()
+
+        // The reads all failed, but the saved credentials are enough to start the line:
+        // a phone must ring through an API outage, not go quiet because the account could
+        // not be listed.
+        assertEquals(1, awaitActiveLines(voice).size)
     }
 
     @Test
